@@ -45,8 +45,22 @@ jobs:
     if: needs.check.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      # Everything but data/videos (~520 MB, bundled only by the full
+      # flavor). Non-cone patterns can exclude a directory; with
+      # sparse-checkout set, the action also skips the blobs it does not
+      # check out.
+      - name: Check out repository (without videos)
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            /*
+            !/data/videos/
+          sparse-checkout-cone-mode: false
+
+      # pubspec.yaml still lists data/videos/ (flavor-gated). Flutter and
+      # the analyzer want the directory to exist, so leave an empty one.
+      - name: Create empty videos directory
+        run: mkdir -p data/videos
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -66,8 +80,22 @@ jobs:
     if: needs.check.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      # Everything but data/videos (~520 MB, bundled only by the full
+      # flavor). Non-cone patterns can exclude a directory; with
+      # sparse-checkout set, the action also skips the blobs it does not
+      # check out.
+      - name: Check out repository (without videos)
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            /*
+            !/data/videos/
+          sparse-checkout-cone-mode: false
+
+      # pubspec.yaml still lists data/videos/ (flavor-gated). Flutter and
+      # the analyzer want the directory to exist, so leave an empty one.
+      - name: Create empty videos directory
+        run: mkdir -p data/videos
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -160,8 +188,22 @@ jobs:
     if: needs.check.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      # Everything but data/videos (~520 MB, bundled only by the full
+      # flavor). Non-cone patterns can exclude a directory; with
+      # sparse-checkout set, the action also skips the blobs it does not
+      # check out.
+      - name: Check out repository (without videos)
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            /*
+            !/data/videos/
+          sparse-checkout-cone-mode: false
+
+      # pubspec.yaml still lists data/videos/ (flavor-gated). Flutter and
+      # the analyzer want the directory to exist, so leave an empty one.
+      - name: Create empty videos directory
+        run: mkdir -p data/videos
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -235,8 +277,22 @@ jobs:
     if: needs.check.outputs.should_run == 'true'
     runs-on: macos-latest
     steps:
-      - name: Check out repository
+      # Everything but data/videos (~520 MB, bundled only by the full
+      # flavor). Non-cone patterns can exclude a directory; with
+      # sparse-checkout set, the action also skips the blobs it does not
+      # check out.
+      - name: Check out repository (without videos)
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            /*
+            !/data/videos/
+          sparse-checkout-cone-mode: false
+
+      # pubspec.yaml still lists data/videos/ (flavor-gated). Flutter and
+      # the analyzer want the directory to exist, so leave an empty one.
+      - name: Create empty videos directory
+        run: mkdir -p data/videos
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2

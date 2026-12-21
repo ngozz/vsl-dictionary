@@ -47,6 +47,7 @@ class DictionaryService {
   late List<int> _enSyls; // English gloss word count (0 when missing)
   late List<int> _alpha; // Vietnamese alphabetical rank per entry
   late List<Word> _byAlpha; // browse() order
+  List<Word>? _byEnglish; // browse(english: true) order, built on first use
 
   // Tier 6 (mid-syllable substring) only for queries this long, so
   // one-letter queries don't flood the list.
@@ -64,39 +65,34 @@ class DictionaryService {
       _buildIndex();
       return;
     }
-    _words = await compute(_parseWords, raw);
-    await _loadEnglish();
+    // The English sidecar is optional: a missing asset keeps the
+    // Vietnamese-only list (the app must never break because a translation
+    // is missing).
+    String? enRaw;
+    try {
+      enRaw = await rootBundle.loadString('data/i18n/en/vsl_data_en.json');
+    } catch (_) {}
+    // Both files are decoded (and merged) off the UI isolate.
+    _words = await compute(_parseAll, (raw, enRaw));
     _buildIndex();
   }
 
-  /// Attaches the English sidecar when it is bundled; any failure keeps the
-  /// Vietnamese-only list (the app must never break because a translation is
-  /// missing).
-  Future<void> _loadEnglish() async {
+  /// Words plus their English companion content, when the sidecar decodes.
+  static List<Word> _parseAll((String, String?) args) {
+    final (raw, enRaw) = args;
+    final words = _parseWords(raw);
+    if (enRaw == null) return words;
     try {
-      final raw = await rootBundle.loadString('data/i18n/en/vsl_data_en.json');
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      final entries = decoded['entries'];
-      if (entries is! Map) return;
-      final seen = <String, int>{};
-      _words = [
-        for (final word in _words)
-          _withEnglish(word, entries, seen),
-      ];
+      final entries = (jsonDecode(enRaw) as Map<String, dynamic>)['entries'];
+      if (entries is! Map) return words;
+      return [for (final word in words) _withEnglish(word, entries)];
     } catch (_) {
-      // Sidecar absent or malformed: keep Vietnamese.
+      return words; // sidecar malformed: keep Vietnamese
     }
   }
 
-  static Word _withEnglish(
-    Word word,
-    Map entries,
-    Map<String, int> seen,
-  ) {
-    final occurrence = (seen[word.id] ?? 0) + 1;
-    seen[word.id] = occurrence;
-    final key = occurrence == 1 ? word.id : '${word.id}#$occurrence';
-    final value = entries[key];
+  static Word _withEnglish(Word word, Map entries) {
+    final value = entries[word.id];
     if (value is! Map) return word;
     return word.withEnglish(
       wordEn: (value['word'] as String?) ?? '',
@@ -129,10 +125,11 @@ class DictionaryService {
       _alpha[order[r]] = r;
     }
     _byAlpha = [for (final i in order) _words[i]];
+    _byEnglish = null;
     _loaded = true;
   }
 
-  /// Runs in a background isolate (same isolate on web) so a 652 KB JSON
+  /// Runs in a background isolate (same isolate on web) so the ~1 MB JSON
   /// parse never blocks the first keystroke.
   static List<Word> _parseWords(String raw) {
     final data = jsonDecode(raw) as Map<String, dynamic>;
@@ -162,7 +159,9 @@ class DictionaryService {
       bool searchEnglish = false,
       bool searchVietnamese = true}) {
     if (!_loaded) return const [];
-    final qLower = _normalize(query);
+    // Some IMEs type decomposed text ("ba" + U+0300 for "bà"): compose it so
+    // the precomposed tables below (fold, tone strip) see it.
+    final qLower = composeVietnamese(_normalize(query));
     if (qLower.isEmpty) return const [];
     final q = foldAscii(qLower);
     final qs = q.split(' ');
@@ -214,11 +213,16 @@ class DictionaryService {
         }
       }
 
-      // Merge: best tier wins; on a tie the English gloss wins.
+      // Merge: best tier wins; on a tie the English gloss wins. A query with
+      // diacritics is Vietnamese by intent: an English hit then counts as an
+      // accent miss, so it never outranks an accent-exact Vietnamese one.
       int tier, start, syllables;
       bool onEnglish;
       if (vn == null && en == null) continue;
-      if (vn == null || (en != null && en.$1 <= vn.$1)) {
+      final enMiss = accented ? 1 : 0;
+      if (vn == null ||
+          (en != null &&
+              (enMiss < miss || (enMiss == miss && en.$1 <= vn.$1)))) {
         (tier, start) = en!;
         syllables = _enSyls[i];
         onEnglish = true;
@@ -229,7 +233,7 @@ class DictionaryService {
       }
 
       hits.add(_Scored(
-          i, tier, start, onEnglish ? 0 : miss, syllables, onEnglish));
+          i, tier, start, onEnglish ? enMiss : miss, syllables, onEnglish));
     }
 
     hits.sort((a, b) {
@@ -296,11 +300,31 @@ class DictionaryService {
     return 0;
   }
 
-  /// All words of a category, Vietnamese alphabetical (All / category browse).
-  List<Word> browse({String? typeFilter}) {
+  /// All words of a category (All / category browse): Vietnamese collation
+  /// order, or with [english] ordered by the displayed English headword
+  /// (ASCII-folded; ties keep Vietnamese order).
+  List<Word> browse({String? typeFilter, bool english = false}) {
     if (!_loaded) return const [];
-    if (typeFilter == null) return List.unmodifiable(_byAlpha);
-    return _byAlpha.where((w) => w.type == typeFilter).toList();
+    final source = english ? _englishOrder() : _byAlpha;
+    if (typeFilter == null) return List.unmodifiable(source);
+    return source.where((w) => w.type == typeFilter).toList();
+  }
+
+  /// Sort key of the English browse order (and its section letters).
+  static String _englishKey(Word w) =>
+      foldAscii(w.displayWord(english: true).toLowerCase()).trim();
+
+  List<Word> _englishOrder() {
+    final cached = _byEnglish;
+    if (cached != null) return cached;
+    // Keys computed once; _byAlpha's index is the Vietnamese tie-break.
+    final keyed = [
+      for (var r = 0; r < _byAlpha.length; r++) (_englishKey(_byAlpha[r]), r),
+    ]..sort((a, b) {
+        final c = a.$1.compareTo(b.$1);
+        return c != 0 ? c : a.$2 - b.$2;
+      });
+    return _byEnglish = [for (final (_, r) in keyed) _byAlpha[r]];
   }
 
   static final _ws = RegExp(r'\s+');
@@ -347,6 +371,69 @@ class DictionaryService {
     for (final row in _toneRows)
       for (var t = 0; t < row.length; t++) row[t]: (row[0], t),
   };
+
+  // Combining marks → tone index in a _toneRows row (huyền, hỏi, ngã, sắc,
+  // nặng), and the vowel-shape marks that turn a/e/o/u into ă â ê ô ơ ư.
+  static const _toneMarks = {
+    0x0300: 1, 0x0309: 2, 0x0303: 3, 0x0301: 4, 0x0323: 5,
+  };
+  static const _shapeMarks = {
+    0x0306: {'a': 'ă'},
+    0x0302: {'a': 'â', 'e': 'ê', 'o': 'ô'},
+    0x031B: {'o': 'ơ', 'u': 'ư'},
+  };
+  static final Map<String, String> _toneRowOf = {
+    for (final row in _toneRows) row[0]: row,
+  };
+
+  static bool _isCombining(int u) => u >= 0x0300 && u <= 0x036F;
+
+  /// Composes lowercase Vietnamese base + combining-mark sequences into the
+  /// precomposed letters ("a" U+0302 U+0301 → "ấ", "â" U+0300 → "ầ"). Marks
+  /// may come in any order and on an already-toned letter; anything that
+  /// does not compose to a Vietnamese letter is dropped, so stray combining
+  /// marks never block a match.
+  static String composeVietnamese(String s) {
+    var any = false;
+    for (var i = 0; i < s.length && !any; i++) {
+      any = _isCombining(s.codeUnitAt(i));
+    }
+    if (!any) return s; // fast path: nothing decomposed
+    final b = StringBuffer();
+    var i = 0;
+    while (i < s.length) {
+      final ch = s[i++];
+      if (_isCombining(ch.codeUnitAt(0))) continue; // mark without a base
+      // Split an already-precomposed letter into its base and tone.
+      final split = _split[ch];
+      var base = split?.$1 ?? ch;
+      var tone = split?.$2 ?? 0;
+      var marked = false;
+      while (i < s.length && _isCombining(s.codeUnitAt(i))) {
+        final m = s.codeUnitAt(i++);
+        final t = _toneMarks[m];
+        if (t != null) {
+          tone = t;
+          marked = true;
+        } else {
+          final shaped = _shapeMarks[m]?[base];
+          if (shaped != null) {
+            base = shaped;
+            marked = true;
+          }
+        }
+      }
+      final row = _toneRowOf[base];
+      if (!marked) {
+        b.write(ch);
+      } else if (row != null) {
+        b.write(row[tone]);
+      } else {
+        b.write(base); // e.g. a tone on a consonant: keep the letter
+      }
+    }
+    return b.toString();
+  }
 
   /// Strips tone marks but keeps ă â ê ô ơ ư đ.
   static String _stripTone(String s) {

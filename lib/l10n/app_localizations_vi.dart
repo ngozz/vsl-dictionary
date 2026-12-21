@@ -42,7 +42,15 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get cdnUnavailable =>
-      'CDN không khả dụng — tải/phát trực tuyến bị tắt.';
+      'Hiện không thể tải video về máy. Trên iOS, video sẽ không phát được.';
+
+  @override
+  String get searchFavoritesHint => 'Tìm trong yêu thích…';
+
+  @override
+  String searchNoFavoriteResults(String query) {
+    return 'Không có từ yêu thích nào khớp với “$query”';
+  }
 
   @override
   String get tabAll => 'Tất cả';
@@ -207,6 +215,60 @@ class AppLocalizationsVi extends AppLocalizations {
   String get cancel => 'Huỷ';
 
   @override
+  String batchDone(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    return 'Đã tải xong $countString video.';
+  }
+
+  @override
+  String batchFailed(int failed, int total) {
+    final intl.NumberFormat failedNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String failedString = failedNumberFormat.format(failed);
+    final intl.NumberFormat totalNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String totalString = totalNumberFormat.format(total);
+
+    return '$failedString/$totalString video tải không thành công.';
+  }
+
+  @override
+  String get retry => 'Thử lại';
+
+  @override
+  String downloadAllInterrupted(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    return 'Tải toàn bộ bị gián đoạn — còn $countString video. Tiếp tục?';
+  }
+
+  @override
+  String get resume => 'Tiếp tục';
+
+  @override
+  String get cancelBatchTitle => 'Dừng tải xuống?';
+
+  @override
+  String cancelBatchBody(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    return 'Còn $countString video chưa tải xong. Các video đã tải vẫn được giữ lại.';
+  }
+
+  @override
+  String get keepDownloading => 'Tiếp tục tải';
+
+  @override
+  String get stopDownloading => 'Dừng tải';
+
+  @override
   String get deleteTitle => 'Xoá dữ liệu đã tải';
 
   @override
@@ -217,6 +279,9 @@ class AppLocalizationsVi extends AppLocalizations {
 
     return 'Xoá $countString video đã tải (~$size)? Video sẽ phát trực tuyến từ CDN.';
   }
+
+  @override
+  String get deleteCancelsDownloads => 'Các lượt tải đang chạy cũng sẽ bị huỷ.';
 
   @override
   String get delete => 'Xoá';
@@ -324,6 +389,13 @@ class AppLocalizationsVi extends AppLocalizations {
       'Bạn có thể đổi lại bất cứ lúc nào trong Cài đặt.';
 
   @override
+  String get regionStepTitle => 'Chọn vùng ký hiệu';
+
+  @override
+  String get regionStepSubtitle =>
+      'Video sẽ ưu tiên ký hiệu của vùng này. Bạn có thể đổi lại trong Cài đặt.';
+
+  @override
   String get introWelcomeTitle => 'Chào mừng đến với VSL Dictionary';
 
   @override
@@ -345,30 +417,35 @@ class AppLocalizationsVi extends AppLocalizations {
       'Dữ liệu từ dự án “NgonTay” — bản số hóa của Từ điển Ký hiệu Việt Nam (qipedc.moet.gov.vn, Trung tâm Ký hiệu Việt Nam / Bộ Giáo dục và Đào tạo). Ứng dụng dùng làm cá nhân, không phải tác phẩm gốc. Chúc học tốt!';
 
   @override
-  String get notifRunningTitle => 'Đang tải trong nền';
+  String get notifChannelName => 'Tải video';
 
   @override
-  String notifRunningBody(int total, String size) {
+  String get notifRunningTitle => 'Đang tải video';
+
+  @override
+  String get notifCompleteTitle => 'Đã tải xong';
+
+  @override
+  String notifCompleteBody(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    return 'Đã tải $countString video về máy';
+  }
+
+  @override
+  String get notifErrorTitle => 'Một số video chưa tải được';
+
+  @override
+  String notifErrorBody(int failed, int total) {
+    final intl.NumberFormat failedNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String failedString = failedNumberFormat.format(failed);
     final intl.NumberFormat totalNumberFormat =
         intl.NumberFormat.decimalPattern(localeName);
     final String totalString = totalNumberFormat.format(total);
 
-    return '$totalString video (~$size)';
-  }
-
-  @override
-  String get notifCompleteTitle => 'Hoàn tất tải';
-
-  @override
-  String notifCompleteBody(String token) {
-    return 'Đã tải xong $token video';
-  }
-
-  @override
-  String get notifErrorTitle => 'Lỗi tải từ điển';
-
-  @override
-  String notifErrorBody(String token) {
-    return '$token lỗi';
+    return '$failedString/$totalString video tải không thành công';
   }
 }

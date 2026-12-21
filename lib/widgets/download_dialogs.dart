@@ -19,16 +19,20 @@ abstract final class DownloadDialogs {
     return true;
   }
 
-  /// "Xoá tất cả dữ liệu đã tải?" — the cleanup confirmation.
+  /// "Xoá tất cả dữ liệu đã tải?" — the cleanup confirmation. Says so when
+  /// it will also stop downloads that are still running.
   static Future<bool> confirmDeleteAll(
       BuildContext context, DownloadService dl) async {
     final l = context.l10n;
+    final body =
+        l.deleteBody(dl.downloadedCount, _fmtBytes(dl.downloadedBytes));
+    final running = dl.busyBatchCount + dl.pendingBatchCount > 0;
     return await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: Text(l.deleteTitle),
-            content: Text(l.deleteBody(
-                dl.downloadedCount, _fmtBytes(dl.downloadedBytes))),
+            content: Text(
+                running ? '$body\n\n${l.deleteCancelsDownloads}' : body),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
@@ -37,6 +41,31 @@ abstract final class DownloadDialogs {
               FilledButton(
                 onPressed: () => Navigator.pop(context, true),
                 child: Text(l.delete),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  /// Asked before stopping a large batch ([remaining] videos still to go),
+  /// so a stray tap on "Huỷ" cannot throw away a long download.
+  static Future<bool> confirmCancelBatch(
+      BuildContext context, int remaining) async {
+    final l = context.l10n;
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(l.cancelBatchTitle),
+            content: Text(l.cancelBatchBody(remaining)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(l.keepDownloading),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(l.stopDownloading),
               ),
             ],
           ),
@@ -117,8 +146,12 @@ abstract final class DownloadDialogs {
           ),
           FilledButton(
             onPressed: () {
-              final n = App.downloads
-                  .enqueueAll(App.updates.changedEntriesFor(App.downloads));
+              // replace: the stale copies are downloaded, so they must not
+              // be skipped as "done" — drop and fetch them again.
+              final n = App.downloads.enqueueAll(
+                  App.updates.changedEntriesFor(App.downloads),
+                  replace: true,
+                  continued: true);
               App.updates.dismissedThisSession = true;
               Navigator.pop(context);
               messenger.showSnackBar(

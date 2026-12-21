@@ -42,7 +42,7 @@ class SettingsService extends ChangeNotifier {
   AppLanguage _language = AppLanguage.vi;
   bool _checkUpdates = true; // auto-check for content updates at startup
   bool _introSeen = false; // first-launch onboarding shown
-  Future<void>? _loading; // load() is idempotent (main + home both call it)
+  Future<void>? _loading; // load() is idempotent: one shared read
 
   Region get defaultRegion => _defaultRegion;
   Set<String> get favorites => _favorites;
@@ -58,20 +58,35 @@ class SettingsService extends ChangeNotifier {
   bool get checkUpdates => _checkUpdates;
   bool get introSeen => _introSeen;
 
+  /// Never throws: a failed read leaves the defaults in place, so the app
+  /// still starts. The failure is not cached — a later call reads again.
   Future<void> load() => _loading ??= _load();
 
   Future<void> _load() async {
-    final prefs = await SharedPreferences.getInstance();
-    _defaultRegion =
-        Region.values.asNameMap()[prefs.getString(_regionKey)] ?? Region.north;
-    _favorites = (prefs.getStringList(_favoritesKey) ?? const []).toSet();
-    _theme = ThemeChoice.values.asNameMap()[prefs.getString(_themeKey)] ??
-        ThemeChoice.dark;
-    _language = AppLanguage.values.asNameMap()[prefs.getString(_languageKey)] ??
-        AppLanguage.vi;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _defaultRegion = Region.values.asNameMap()[prefs.getString(_regionKey)] ??
+          Region.north;
+      _favorites = (prefs.getStringList(_favoritesKey) ?? const []).toSet();
+      _theme = ThemeChoice.values.asNameMap()[prefs.getString(_themeKey)] ??
+          ThemeChoice.dark;
+      _language =
+          AppLanguage.values.asNameMap()[prefs.getString(_languageKey)] ??
+              AppLanguage.vi;
+      _checkUpdates = prefs.getBool(_checkUpdatesKey) ?? true;
+      _introSeen = prefs.getBool(_introKey) ?? false;
+    } catch (e) {
+      debugPrint('[SETTINGS] load failed, using defaults: $e');
+      // A read that failed halfway must not leave a mix of values.
+      _defaultRegion = Region.north;
+      _favorites = {};
+      _theme = ThemeChoice.dark;
+      _language = AppLanguage.vi;
+      _checkUpdates = true;
+      _introSeen = false;
+      _loading = null; // retry on the next load()
+    }
     currentLanguage = _language;
-    _checkUpdates = prefs.getBool(_checkUpdatesKey) ?? true;
-    _introSeen = prefs.getBool(_introKey) ?? false;
   }
 
   /// Marks the onboarding as seen (first-run intro and manual re-views).

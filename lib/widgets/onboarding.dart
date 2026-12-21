@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../main.dart';
+import '../models/word.dart' show Region;
 import '../services/settings_service.dart' show AppLanguage;
 
-/// First-launch onboarding: a language step followed by three info pages,
-/// shown once (re-openable from the settings sheet). Hand-rolled PageView —
-/// no onboarding dependency.
+/// First-launch onboarding: a language step, a default-region step, then
+/// three info pages, shown once (re-openable from the settings sheet).
+/// Hand-rolled PageView — no onboarding dependency.
 ///
 /// The language step is first on purpose: picking a language rebuilds the
 /// whole route instantly, so the following pages (and the buttons) are already
@@ -21,8 +22,6 @@ class OnboardingPage extends StatefulWidget {
 class _OnboardingPageState extends State<OnboardingPage> {
   final _controller = PageController();
   int _page = 0;
-
-  static const _pageCount = 4;
 
   void _finish() {
     App.settings.setIntroSeen();
@@ -39,9 +38,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l = context.l10n;
-    final last = _page == _pageCount - 1;
     final pages = <Widget>[
       _languageStep(l, theme),
+      _regionStep(l, theme),
       _introStep(
         theme,
         icon: Icons.search,
@@ -61,6 +60,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
         body: l.introSourceBody,
       ),
     ];
+    final last = _page == pages.length - 1;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -84,7 +84,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                for (var i = 0; i < _pageCount; i++)
+                for (var i = 0; i < pages.length; i++)
                   Container(
                     width: 8,
                     height: 8,
@@ -149,7 +149,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           ),
           const SizedBox(height: 24),
           for (final lang in AppLanguage.values) ...[
-            _LanguageOption(
+            _OptionTile(
               label: switch (lang) {
                 AppLanguage.vi => l.languageVietnamese,
                 AppLanguage.mixed => l.languageMixed,
@@ -158,6 +158,52 @@ class _OnboardingPageState extends State<OnboardingPage> {
               selected: App.settings.language == lang,
               onTap: () async {
                 await App.settings.setLanguage(lang);
+                if (mounted) setState(() {});
+              },
+            ),
+            const SizedBox(height: 10),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Step 1: the default sign region — the variant a word's video opens
+  /// with. Writes the same setting as the Settings sheet.
+  Widget _regionStep(AppLocalizations l, ThemeData theme) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Icon(Icons.place_outlined,
+              size: 88, color: theme.colorScheme.primary),
+          const SizedBox(height: 24),
+          Text(
+            l.regionStepTitle,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.headlineSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            l.regionStepSubtitle,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 24),
+          for (final region in Region.values) ...[
+            _OptionTile(
+              label: switch (region) {
+                Region.north => l.variantNorth,
+                Region.central => l.variantCentral,
+                Region.south => l.variantSouth,
+              },
+              selected: App.settings.defaultRegion == region,
+              onTap: () async {
+                await App.settings.setDefaultRegion(region);
                 if (mounted) setState(() {});
               },
             ),
@@ -196,14 +242,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
   }
 }
 
-/// One tappable language row. Deliberately plain (no Radio widget) so the
-/// selection ring is cheap to draw and identical on every platform.
-class _LanguageOption extends StatelessWidget {
+/// One tappable choice row (language, region). Deliberately plain (no Radio
+/// widget) so the selection ring is cheap to draw and identical on every
+/// platform.
+class _OptionTile extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
 
-  const _LanguageOption({
+  const _OptionTile({
     required this.label,
     required this.selected,
     required this.onTap,

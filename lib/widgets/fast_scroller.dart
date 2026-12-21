@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -9,8 +10,10 @@ import 'package:flutter/services.dart' show HapticFeedback;
 /// - Reserves a [gutterWidth] strip on the right; [child] gets the rest.
 /// - A thumb (with the current section letter) follows the scroll position
 ///   and fades out ~1.4s after scrolling stops.
-/// - Touching or dragging anywhere in the gutter scrubs the list; a big letter
-///   bubble appears next to the thumb and a haptic tick fires per letter change.
+/// - Dragging in the gutter scrubs the list; a big letter bubble appears next
+///   to the thumb and a haptic tick fires per letter change. A tap jumps only
+///   while the thumb is visible: with the thumb hidden, an accidental touch
+///   on the right edge must not throw the list somewhere else.
 ///
 /// [labelAt] receives the *content position* sitting at the same relative
 /// spot in the viewport as the thumb is in the track. That way the first
@@ -46,6 +49,10 @@ class _FastScrollerState extends State<FastScroller> {
   bool _dragging = false;
   String _lastLabel = '';
   bool _retryScheduled = false;
+
+  /// Where a touch went down while the thumb was hidden: it becomes a scrub
+  /// only once it moves past the touch slop (a tap does nothing).
+  double? _armedY;
 
   @override
   void initState() {
@@ -184,12 +191,30 @@ class _FastScrollerState extends State<FastScroller> {
 
     return Listener(
       behavior: HitTestBehavior.opaque,
-      onPointerDown: (e) => _startDrag(e.localPosition.dy, height),
-      onPointerMove: (e) {
-        if (_dragging) _dragTo(e.localPosition.dy, height);
+      onPointerDown: (e) {
+        if (showThumb) {
+          _startDrag(e.localPosition.dy, height);
+        } else {
+          _armedY = e.localPosition.dy;
+        }
       },
-      onPointerUp: (_) => _endDrag(),
-      onPointerCancel: (_) => _endDrag(),
+      onPointerMove: (e) {
+        final dy = e.localPosition.dy;
+        if (_dragging) {
+          _dragTo(dy, height);
+        } else if (_armedY != null && (dy - _armedY!).abs() > kTouchSlop) {
+          _armedY = null;
+          _startDrag(dy, height);
+        }
+      },
+      onPointerUp: (_) {
+        _armedY = null;
+        _endDrag();
+      },
+      onPointerCancel: (_) {
+        _armedY = null;
+        _endDrag();
+      },
       child: Stack(
         clipBehavior: Clip.none,
         children: [

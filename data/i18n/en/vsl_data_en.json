@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "entries": 3306,
+    "entries": 3305,
     "source": "data/vsl_data.json"
   },
   "entries": {
@@ -10996,10 +10996,6 @@
     "W03243": {
       "word": "exam",
       "description": "Test to enter or leave school or to receive a certificate, degree (in general)."
-    },
-    "W03243#2": {
-      "word": "emulation",
-      "description": "Together bring full talent, strength to compete with each other, to encourage each other to achieve the best results in a field of activity."
     },
     "D0187": {
       "word": "whisper",

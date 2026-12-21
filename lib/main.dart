@@ -16,17 +16,21 @@ Future<void> main() async {
     DeviceOrientation.portraitUp,
   ]);
   // Load persisted settings (theme, language) before the first frame so a
-  // saved English UI never flashes Vietnamese on launch. Failures fall
-  // through: HomeScreen surfaces load errors in its own error state.
-  try {
-    await App.settings.load();
-  } catch (_) {
-    // ignore — handled by the first screen
-  }
+  // saved English UI never flashes Vietnamese on launch. Never throws: a
+  // failed read starts the app with the defaults.
+  await App.settings.load();
   runApp(const VslDictionaryApp());
 }
 
 const _seedGreen = Color(0xFF4CAF50);
+
+/// Built themes, one per choice: the app rebuilds on every settings
+/// notification (favorite toggles included), and ColorScheme.fromSeed is not
+/// free — build each variant once.
+final Map<ThemeChoice, ThemeData> _themeCache = {};
+
+ThemeData _themeFor(ThemeChoice choice) =>
+    _themeCache.putIfAbsent(choice, () => _buildTheme(choice));
 
 /// Material You themes seeded from green.
 ///  - light: standard M3 light
@@ -133,9 +137,7 @@ class _VslDictionaryAppState extends State<VslDictionaryApp> {
   @override
   void initState() {
     super.initState();
-    App.settings.load().then((_) {
-      if (mounted) setState(() {}); // apply persisted theme after load
-    });
+    // Settings are already loaded (main awaits them before runApp).
     App.settings.addListener(_onSettings);
   }
 
@@ -158,10 +160,10 @@ class _VslDictionaryAppState extends State<VslDictionaryApp> {
       locale: App.settings.language.locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: _buildTheme(ThemeChoice.light),
+      theme: _themeFor(ThemeChoice.light),
       // darkTheme holds whichever dark variant is selected (dark or black);
       // the mode itself still routes through ThemeMode below.
-      darkTheme: _buildTheme(
+      darkTheme: _themeFor(
           choice == ThemeChoice.light ? ThemeChoice.dark : choice),
       themeMode:
           choice == ThemeChoice.light ? ThemeMode.light : ThemeMode.dark,
@@ -176,5 +178,5 @@ class App {
   static final MediaService media = MediaService.instance;
   static final SettingsService settings = SettingsService();
   static final downloads = DownloadService();
-  static final updates = UpdateService();
+  static final updates = UpdateService(downloads);
 }

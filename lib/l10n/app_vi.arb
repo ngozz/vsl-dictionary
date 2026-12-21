@@ -41,9 +41,20 @@
       "error": { "type": "String" }
     }
   },
-  "cdnUnavailable": "CDN không khả dụng — tải/phát trực tuyến bị tắt.",
+  "cdnUnavailable": "Hiện không thể tải video về máy. Trên iOS, video sẽ không phát được.",
   "@cdnUnavailable": {
-    "description": "Snackbar when the downloader could not start and CDN mode is on."
+    "description": "Snackbar when the downloader could not start (lite flavor): downloads are off; Android still streams, iOS cannot play (it downloads before playing)."
+  },
+  "searchFavoritesHint": "Tìm trong yêu thích…",
+  "@searchFavoritesHint": {
+    "description": "Search field placeholder while the favorites-only filter is on."
+  },
+  "searchNoFavoriteResults": "Không có từ yêu thích nào khớp với “{query}”",
+  "@searchNoFavoriteResults": {
+    "description": "Shown when a search within the favorites returns nothing.",
+    "placeholders": {
+      "query": { "type": "String" }
+    }
   },
 
   "tabAll": "Tất cả",
@@ -151,6 +162,45 @@
     }
   },
   "cancel": "Huỷ",
+  "batchDone": "Đã tải xong {count} video.",
+  "@batchDone": {
+    "description": "In-app summary when a download batch finished without failures.",
+    "placeholders": {
+      "count": { "type": "int", "format": "decimalPattern" }
+    }
+  },
+  "batchFailed": "{failed}/{total} video tải không thành công.",
+  "@batchFailed": {
+    "description": "In-app summary when some videos of a batch failed; shown with a Retry action.",
+    "placeholders": {
+      "failed": { "type": "int", "format": "decimalPattern" },
+      "total": { "type": "int", "format": "decimalPattern" }
+    }
+  },
+  "retry": "Thử lại",
+  "downloadAllInterrupted": "Tải toàn bộ bị gián đoạn — còn {count} video. Tiếp tục?",
+  "@downloadAllInterrupted": {
+    "description": "In-app prompt at startup when a download-all of an earlier run was cut short (the app was closed); shown with a Resume action.",
+    "placeholders": {
+      "count": { "type": "int", "format": "decimalPattern" }
+    }
+  },
+  "resume": "Tiếp tục",
+  "@resume": {
+    "description": "Action that resumes an interrupted download-all."
+  },
+  "cancelBatchTitle": "Dừng tải xuống?",
+  "@cancelBatchTitle": {
+    "description": "Confirmation before cancelling a large running batch."
+  },
+  "cancelBatchBody": "Còn {count} video chưa tải xong. Các video đã tải vẫn được giữ lại.",
+  "@cancelBatchBody": {
+    "placeholders": {
+      "count": { "type": "int", "format": "decimalPattern" }
+    }
+  },
+  "keepDownloading": "Tiếp tục tải",
+  "stopDownloading": "Dừng tải",
 
   "deleteTitle": "Xoá dữ liệu đã tải",
   "deleteBody": "Xoá {count} video đã tải (~{size})? Video sẽ phát trực tuyến từ CDN.",
@@ -159,6 +209,10 @@
       "count": { "type": "int", "format": "decimalPattern" },
       "size": { "type": "String" }
     }
+  },
+  "deleteCancelsDownloads": "Các lượt tải đang chạy cũng sẽ bị huỷ.",
+  "@deleteCancelsDownloads": {
+    "description": "Extra line in the delete-all confirmation while downloads are running."
   },
   "delete": "Xoá",
   "batchTitle": "Tải xuống nội dung",
@@ -218,6 +272,11 @@
     "description": "First onboarding step: interface language."
   },
   "languageSubtitle": "Bạn có thể đổi lại bất cứ lúc nào trong Cài đặt.",
+  "regionStepTitle": "Chọn vùng ký hiệu",
+  "@regionStepTitle": {
+    "description": "Onboarding step after the language: default sign region."
+  },
+  "regionStepSubtitle": "Video sẽ ưu tiên ký hiệu của vùng này. Bạn có thể đổi lại trong Cài đặt.",
   "introWelcomeTitle": "Chào mừng đến với VSL Dictionary",
   "introWelcomeBody": "Từ điển Ký hiệu Việt Nam — tra cứu nhanh hơn 4.300 từ ký hiệu, phân theo vùng miền (Bắc / Trung / Nam).",
   "introOfflineTitle": "Dùng offline hoàn toàn",
@@ -225,40 +284,29 @@
   "introSourceTitle": "Nguồn dữ liệu",
   "introSourceBody": "Dữ liệu từ dự án “NgonTay” — bản số hóa của Từ điển Ký hiệu Việt Nam (qipedc.moet.gov.vn, Trung tâm Ký hiệu Việt Nam / Bộ Giáo dục và Đào tạo). Ứng dụng dùng làm cá nhân, không phải tác phẩm gốc. Chúc học tốt!",
 
-  "notifRunningTitle": "Đang tải trong nền",
+  "notifChannelName": "Tải video",
+  "@notifChannelName": {
+    "description": "Android notification channel for batch downloads (shown in system settings)."
+  },
+  "notifRunningTitle": "Đang tải video",
   "@notifRunningTitle": {
-    "description": "Android download notification title while a batch runs."
+    "description": "Batch download notification title (Android) and Live Activity title (iOS 26+)."
   },
-  "notifRunningBody": "{total} video (~{size})",
-  "@notifRunningBody": {
-    "description": "Android download notification body; total is the batch size.",
-    "placeholders": {
-      "total": { "type": "int", "format": "decimalPattern" },
-      "size": { "type": "String" }
-    }
-  },
-  "notifCompleteTitle": "Hoàn tất tải",
-  "notifCompleteBody": "Đã tải xong {token} video",
+  "notifCompleteTitle": "Đã tải xong",
+  "notifCompleteBody": "Đã tải {count} video về máy",
   "@notifCompleteBody": {
-    "description": "Android notification body at 100%.",
+    "description": "Android notification body when a batch finished without failures.",
     "placeholders": {
-      "token": {
-        "type": "String",
-        "example": "{numFinished}",
-        "description": "background_downloader placeholder, passed through verbatim."
-      }
+      "count": { "type": "int", "format": "decimalPattern" }
     }
   },
-  "notifErrorTitle": "Lỗi tải từ điển",
-  "notifErrorBody": "{token} lỗi",
+  "notifErrorTitle": "Một số video chưa tải được",
+  "notifErrorBody": "{failed}/{total} video tải không thành công",
   "@notifErrorBody": {
-    "description": "Android notification body when downloads failed.",
+    "description": "Android notification body when some videos of a batch failed.",
     "placeholders": {
-      "token": {
-        "type": "String",
-        "example": "{numFailed}",
-        "description": "background_downloader placeholder, passed through verbatim."
-      }
+      "failed": { "type": "int", "format": "decimalPattern" },
+      "total": { "type": "int", "format": "decimalPattern" }
     }
   }
 }

@@ -2,8 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../config.dart' show CdnConfig;
+import '../main.dart' show App;
 import '../models/word.dart';
-import 'download_service.dart';
+import 'download_service.dart' show MediaSource;
 
 /// Resolves media assets for a word.
 ///
@@ -19,8 +20,15 @@ class MediaService {
 
   static MediaService get instance => _instance ??= MediaService._();
 
-  Future<void> load() async {
-    if (_assets.isNotEmpty) return;
+  Future<void>? _loading; // shared by concurrent callers
+
+  Future<void> load() {
+    if (_assets.isNotEmpty) return Future.value();
+    // A failed load clears the slot, so the next caller retries.
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
+
+  Future<void> _load() async {
     final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
     for (final key in manifest.listAssets()) {
       _assets.add(key);
@@ -39,7 +47,7 @@ class MediaService {
     // Lite flavor / web: the video exists even when its asset is not bundled —
     // the catalog (bundled manifest) knows.
     return (CdnConfig.useCdn || kIsWeb) &&
-        DownloadService().canStream(videoName(wordId, variant));
+        App.downloads.canStream(videoName(wordId, variant));
   }
 
   /// File name without extension for a variant's video ('12345B').
@@ -48,7 +56,7 @@ class MediaService {
 
   /// How this variant's video plays (downloaded → stream → asset).
   MediaSource videoSource(String wordId, VideoVariant variant) =>
-      DownloadService().resolve(videoName(wordId, variant));
+      App.downloads.resolve(videoName(wordId, variant));
 
   /// Best available variant, preferring the user's default region.
   VideoVariant? bestVariant(String wordId, VideoVariant preferred) {

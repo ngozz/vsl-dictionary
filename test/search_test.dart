@@ -138,6 +138,45 @@ void main() {
     expect(s.search('a'), isEmpty); // tier 6 needs 3+ chars
   });
 
+  // Decomposed (NFD) input, as some IMEs type it: base letter + combining
+  // marks. Composed before matching, so it behaves like precomposed text.
+  group('decomposed input', () {
+    test('"ba" + U+0300 finds and accent-ranks "bà"', () {
+      final s = makeService([
+        {'_id': '1', 'word': 'ba', '_word': 'ba'},
+        {'_id': '2', 'word': 'bà', '_word': 'ba'},
+        {'_id': '3', 'word': 'bá', '_word': 'ba'},
+      ]);
+      final rs = s.search('ba\u0300');
+      expect(rs, isNotEmpty);
+      expect(wordsOf(rs).first, 'bà'); // exact accent first, as typed
+      expect(wordsOf(rs), wordsOf(s.search('bà')));
+    });
+
+    test('fully decomposed shapes and tones, in any mark order', () {
+      final s = makeService([
+        {'_id': '1', 'word': 'Việt Nam', '_word': 'viet nam'},
+        {'_id': '2', 'word': 'người', '_word': 'nguoi'},
+      ]);
+      // ệ = e + U+0323 + U+0302 (canonical order: dot below first).
+      expect(wordsOf(s.search('Vie\u0323\u0302t')), ['Việt Nam']);
+      // ườ = u + U+031B, o + U+031B + U+0300.
+      expect(wordsOf(s.search('ngu\u031Bo\u031B\u0300i')), ['người']);
+    });
+
+    test('composeVietnamese', () {
+      String c(String x) => DictionaryService.composeVietnamese(x);
+      expect(c('ba\u0300'), 'bà');
+      expect(c('a\u0302\u0301'), 'ấ');
+      expect(c('a\u0323\u0302'), 'ậ');
+      expect(c('â\u0300'), 'ầ'); // partly composed (Windows IME style)
+      expect(c('ạ\u0302'), 'ậ'); // tone first, shape after
+      expect(c('o\u031B\u0303'), 'ỡ');
+      expect(c('d\u0301'), 'd'); // no such letter: the mark is dropped
+      expect(c('xin chào'), 'xin chào'); // already composed: untouched
+    });
+  });
+
   // English interface modes: `searchEnglish` pulls the glosses into the
   // Vietnamese tiers; `searchVietnamese: false` is the pure-English mode.
   // Defaults (`searchEnglish: false, searchVietnamese: true`) stay the
@@ -210,6 +249,49 @@ void main() {
       final rs = s.search('mot', searchEnglish: true, searchVietnamese: false);
       expect(wordsOf(rs), ['một']);
       expect(rs.single.onEnglish, isFalse);
+    });
+
+    test('mixed: accented query keeps accent-exact vietnamese above english',
+        () {
+      final s = service([
+        w('1', 'đũa', 'chopsticks'), // English prefix (tier 2)
+        w('2', 'con chó', 'dog'), // accent-exact Vietnamese (tier 3)
+        w('3', 'cho', 'give'), // Vietnamese exact, but an accent miss
+      ]);
+      final rs = s.search('chó', searchEnglish: true);
+      expect(wordsOf(rs).first, 'con chó');
+      expect(rs.first.onEnglish, isFalse);
+      // English hits still show up, after the accent-exact ones.
+      expect(wordsOf(rs), contains('đũa'));
+      // Unaccented, tiers alone decide (as before): the English prefix
+      // outranks the later-syllable Vietnamese match.
+      expect(wordsOf(s.search('cho', searchEnglish: true)),
+          ['cho', 'đũa', 'con chó']);
+    });
+
+    test('mixed: accent-exact headword beats an equal english gloss', () {
+      final s = service([
+        w('1', 'chó', 'Cho'), // same tier on both lines; the accent decides
+        w('2', 'đũa', 'chopsticks'),
+      ]);
+      final rs = s.search('chó', searchEnglish: true);
+      expect(wordsOf(rs).first, 'chó');
+      expect(rs.first.onEnglish, isFalse);
+      expect(rs.first.rank, 1);
+    });
+
+    test('browse: vietnamese collation, or english headword order', () {
+      final s = service([
+        w('1', 'đỏ', 'red'),
+        w('2', 'dê', 'goat'),
+        w('3', 'ăn', 'eat'),
+        w('4', 'an', ''), // no gloss: sorts by its Vietnamese headword
+      ]);
+      expect(wordsOf([for (final x in s.browse()) SearchResult(x, -1, 0, 0)]),
+          ['an', 'ăn', 'dê', 'đỏ']);
+      expect(
+          [for (final x in s.browse(english: true)) x.displayWord(english: true)],
+          ['an', 'eat', 'goat', 'red']);
     });
 
     test('both flags disabled finds nothing', () {

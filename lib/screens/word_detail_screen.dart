@@ -25,9 +25,24 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   VideoPlayerController? _controller;
   VideoVariant? _currentVariant;
   Future<void>? _initializeFuture;
-  int _imageIndex = 0;
   bool _disposed = false;
   bool _failed = false; // no playable source → show the empty state
+
+  /// A variant switch is loading behind the video that keeps playing: only
+  /// a small corner indicator shows, the swap happens once it is ready.
+  bool _switching = false;
+
+  /// The variant list is known: media manifest and catalog have loaded.
+  /// Until then an empty list means "not known yet", not "no video".
+  bool _resolved = false;
+
+  /// Bumped by every [_selectVariant]: a load whose generation is no longer
+  /// current is stale and may only release its own controller.
+  int _loadGen = 0;
+
+  /// Every controller created and not yet disposed (current, the one being
+  /// replaced, and any stale in-flight loads), so none can leak.
+  final Set<VideoPlayerController> _live = {};
 
   /// New key per created surface; bumped after exiting fullscreen because on
   /// web the recycled platform view can end up with an empty texture.
@@ -44,16 +59,36 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   @override
   void dispose() {
     _disposed = true;
-    _controller?.dispose();
+    // Also the previous / in-flight controllers a pending load still holds.
+    for (final c in _live.toList()) {
+      _release(c);
+    }
     _restoreUi();
     super.dispose();
   }
 
+  /// Disposes [c] once, whoever gets there first.
+  void _release(VideoPlayerController? c) {
+    if (c != null && _live.remove(c)) unawaited(c.dispose());
+  }
+
+  /// A stale load releases only its own controller — and not while the
+  /// screen still shows it (the previous variant stays up while the next one
+  /// loads or, on iOS, downloads); the load that replaces it releases it
+  /// then.
+  void _dropStale(VideoPlayerController c) {
+    if (!identical(c, _controller)) _release(c);
+  }
+
   Future<void> _init() async {
     try {
-      // Media manifest (file names only) is loaded lazily, on first word opened.
-      await App.media.load();
+      // Media manifest (file names only) is loaded lazily, on first word
+      // opened. The download service may still be starting (home does not
+      // wait for it): the lite variant list comes from its catalog
+      // (canStream / hasVideo), and playback from its verified copies.
+      await Future.wait([App.media.load(), App.downloads.initialize()]);
       if (_disposed) return;
+      _resolved = true; // the next setState (select or fail) shows it
       final v = App.media.bestVariant(
           _word.id, App.settings.defaultRegion.variant);
       if (v == null) {
@@ -62,38 +97,47 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
       }
       _selectVariant(v);
     } catch (_) {
+      _resolved = true;
       if (!_disposed) _markFailed();
     }
   }
 
-  /// No playable source: release the current controller and show the empty
-  /// state instead of an eternal spinner.
+  /// No playable source: release the controllers and show the empty state
+  /// instead of an eternal spinner. Only called for the current load, so
+  /// nothing alive is worth keeping.
   void _markFailed() {
-    final old = _controller;
     _controller = null;
     _initializeFuture = null;
     _failed = true;
+    _switching = false;
     if (mounted) setState(() {});
-    if (old != null) unawaited(old.dispose());
+    for (final c in _live.toList()) {
+      _release(c);
+    }
   }
 
   void _selectVariant(VideoVariant v) {
     if (_disposed) return;
+    final gen = ++_loadGen; // every earlier load is stale from here on
     final asset = App.media.videoAsset(_word.id, v);
     final src = App.media.videoSource(_word.id, v);
     if (src == MediaSource.asset && asset == null) {
       _markFailed();
       return;
     }
+    // Gapless switch: a video that is already up keeps playing until the
+    // next one is initialised, then the two swap in one frame. The first
+    // load (and a load after a failure) shows the spinner as before.
+    final keep = !_failed && _controller?.value.isInitialized == true;
     // Carry the playback speed across variant switches so the 0.5× pill
     // stays in sync (it reads speed from the controller).
-    final speed = _controller?.value.playbackSpeed ?? 1.0;
+    final startSpeed = _controller?.value.playbackSpeed ?? 1.0;
     setState(() {
       _currentVariant = v;
-      _surfaceKey = UniqueKey();
       _failed = false;
+      _switching = keep;
+      if (!keep) _surfaceKey = UniqueKey();
     });
-    final old = _controller;
     // mixWithOthers: videos are silent; never steal audio focus from other
     // apps (e.g. interrupt Spotify) when the player initializes on iOS.
     final VideoPlayerController controller;
@@ -107,7 +151,13 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
           // AVPlayer cannot play 200-only CDN streams: fetch the whole
           // (tiny) video first, then play the local file. The previous
           // variant keeps playing while the download runs.
-          _initializeFuture = _downloadThenPlay(v);
+          final download = _downloadThenPlay(v, gen);
+          if (!keep) {
+            // Nothing worth keeping on screen: the spinner waits for the
+            // download (an unfinished first load is stale from here on).
+            _controller = null;
+            _initializeFuture = download;
+          }
           return;
         }
         controller = VideoPlayerController.networkUrl(
@@ -123,10 +173,18 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
         controller = VideoPlayerController.asset(asset!,
             videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
     }
-    _controller = controller;
-    _initializeFuture = controller.initialize().then((_) async {
-      // The screen may have been popped mid-initialization.
+    _live.add(controller);
+    // A kept video stays the shown controller until the swap below.
+    if (!keep) _controller = controller;
+    final init = controller.initialize().then((_) async {
+      // The screen may have been popped mid-initialization (State.dispose
+      // released every live controller).
       if (_disposed) return;
+      // Another variant was picked meanwhile: that load owns the screen.
+      if (gen != _loadGen) return _dropStale(controller);
+      // The kept video's speed now (the pill may have been used meanwhile).
+      final speed =
+          keep ? _controller?.value.playbackSpeed ?? startSpeed : startSpeed;
       await controller.setLooping(true);
       await controller.play();
       if (speed != 1.0) {
@@ -144,28 +202,55 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
           if (v.isPlaying && !v.isBuffering && v.position > Duration.zero) {
             applied = true;
             controller.removeListener(l);
-            controller.setPlaybackSpeed(speed);
+            // Unless the user picked another speed in the meantime.
+            if (v.playbackSpeed == speed) controller.setPlaybackSpeed(speed);
           }
         };
         controller.addListener(l);
       }
-      old?.dispose();
-      if (mounted) setState(() {});
+      if (_disposed) return;
+      if (gen != _loadGen) return _dropStale(controller);
+      // Current: swap it in, then release the controller it replaced and
+      // any stale load still pending — after the frame that stops showing
+      // them, so no surface ever paints a disposed controller.
+      final replaced = [
+        for (final c in _live)
+          if (c != controller) c,
+      ];
+      if (mounted) {
+        setState(() {
+          _controller = controller;
+          _switching = false;
+          if (keep) _surfaceKey = UniqueKey(); // fresh surface, new texture
+        });
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final c in replaced) {
+          if (c != _controller) _release(c);
+        }
+      });
     }).catchError((Object e) {
-      old?.dispose();
-      if (_disposed) return; // State.dispose already disposed _controller
+      if (_disposed) return; // State.dispose already released everything
+      // A stale load only cleans up after itself.
+      if (gen != _loadGen) return _dropStale(controller);
       // Drop the failed controller so the surface shows the empty state
       // instead of an eternal spinner, and release its platform resources.
       _markFailed();
     });
+    // The surface's FutureBuilder follows the first load; a kept video
+    // needs no spinner.
+    if (!keep) _initializeFuture = init;
   }
 
-  /// iOS path: fetch the whole (tiny) video, then play the local file. The
-  /// surface shows its spinner while this runs (controller stays null).
-  Future<void> _downloadThenPlay(VideoVariant v) async {
+  /// iOS path: fetch the whole (tiny) video, then play the local file. On a
+  /// first load the surface shows its spinner while this runs (controller
+  /// stays null); on a switch the previous variant keeps playing.
+  Future<void> _downloadThenPlay(VideoVariant v, int gen) async {
     final ok = await App.downloads
         .ensureDownloaded(App.media.videoName(_word.id, v));
-    if (_disposed) return;
+    // Stale: another variant was picked meanwhile and owns the screen; this
+    // path holds no controller of its own.
+    if (_disposed || gen != _loadGen) return;
     if (!ok ||
         !mounted ||
         App.media.videoSource(_word.id, v) != MediaSource.localFile) {
@@ -187,7 +272,8 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
 
   void _enterFullscreen() {
     final c = _controller;
-    if (c == null || !c.value.isInitialized) return;
+    // Not mid-switch: the swap would release the controller fullscreen shows.
+    if (c == null || !c.value.isInitialized || _switching) return;
     SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
@@ -319,7 +405,9 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   // ---- Video block: FIXED 16:9 canvas; load state renders inside it ----
   Widget _buildVideoBlock(List<VideoVariant> variants) {
     Widget inner;
-    if (variants.isEmpty) {
+    if (variants.isEmpty && !_resolved) {
+      inner = const Center(child: CircularProgressIndicator());
+    } else if (variants.isEmpty) {
       inner = Icon(Icons.videocam_off_outlined,
           size: 48, color: Theme.of(context).colorScheme.outline);
     } else {
@@ -338,7 +426,19 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
         borderRadius: BorderRadius.circular(20),
         child: Container(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          child: inner,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              inner,
+              // Next variant loading behind the playing one.
+              if (_switching)
+                const Positioned(
+                  top: 10,
+                  right: 10,
+                  child: IgnorePointer(child: _CornerProgress()),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -414,7 +514,94 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
     );
   }
 
-  Widget _buildImages(List<String> images) {
+  Widget _buildImages(List<String> images) =>
+      _ImageCarousel(key: ValueKey(_word.id), images: images);
+}
+
+/// Small spinner in a dark disc, readable on any video frame.
+class _CornerProgress extends StatelessWidget {
+  const _CornerProgress();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 28,
+      height: 28,
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: .45),
+        shape: BoxShape.circle,
+      ),
+      child: const CircularProgressIndicator(
+        strokeWidth: 2,
+        color: Colors.white,
+      ),
+    );
+  }
+}
+
+/// Swipeable illustrations (pinch to zoom). Dots in theme colors show the
+/// page and still jump to an image when tapped. A zoomed image pans instead
+/// of swiping; it resets when the page changes.
+class _ImageCarousel extends StatefulWidget {
+  final List<String> images;
+  const _ImageCarousel({super.key, required this.images});
+
+  @override
+  State<_ImageCarousel> createState() => _ImageCarouselState();
+}
+
+class _ImageCarouselState extends State<_ImageCarousel> {
+  final PageController _pages = PageController();
+  late List<TransformationController> _zoom = _zoomControllers();
+  int _index = 0;
+  bool _zoomed = false;
+
+  List<TransformationController> _zoomControllers() => [
+        for (var i = 0; i < widget.images.length; i++)
+          TransformationController(),
+      ];
+
+  @override
+  void didUpdateWidget(_ImageCarousel old) {
+    super.didUpdateWidget(old);
+    if (old.images.length != widget.images.length) {
+      for (final z in _zoom) {
+        z.dispose();
+      }
+      _zoom = _zoomControllers();
+      _index = _index.clamp(0, widget.images.length - 1);
+      _zoomed = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    for (final z in _zoom) {
+      z.dispose();
+    }
+    super.dispose();
+  }
+
+  void _onPageChanged(int i) {
+    // Leave the previous image as it was found.
+    _zoom[_index].value = Matrix4.identity();
+    setState(() {
+      _index = i;
+      _zoomed = false;
+    });
+  }
+
+  void _onZoomEnd(int i) {
+    final zoomed = _zoom[i].value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed) setState(() => _zoomed = zoomed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final images = widget.images;
+    final cs = Theme.of(context).colorScheme;
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
       child: AspectRatio(
@@ -422,11 +609,19 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
         child: Stack(
           children: [
             Positioned.fill(
-              child: InteractiveViewer(
-                maxScale: 5,
-                child: Image.asset(
-                  images[_imageIndex.clamp(0, images.length - 1)],
-                  fit: BoxFit.contain,
+              child: PageView.builder(
+                controller: _pages,
+                itemCount: images.length,
+                // A zoomed image owns horizontal drags (panning).
+                physics: _zoomed
+                    ? const NeverScrollableScrollPhysics()
+                    : const PageScrollPhysics(),
+                onPageChanged: _onPageChanged,
+                itemBuilder: (_, i) => InteractiveViewer(
+                  transformationController: _zoom[i],
+                  maxScale: 5,
+                  onInteractionEnd: (_) => _onZoomEnd(i),
+                  child: Image.asset(images[i], fit: BoxFit.contain),
                 ),
               ),
             ),
@@ -438,14 +633,17 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
                   children: [
                     for (var i = 0; i < images.length; i++)
                       IconButton(
+                        tooltip: '${i + 1}/${images.length}',
                         icon: Icon(
-                          i == _imageIndex
-                              ? Icons.circle
-                              : Icons.circle_outlined,
+                          i == _index ? Icons.circle : Icons.circle_outlined,
                           size: 14,
-                          color: Colors.deepPurple,
+                          color: i == _index ? cs.primary : cs.outline,
                         ),
-                        onPressed: () => setState(() => _imageIndex = i),
+                        onPressed: () => _pages.animateToPage(
+                          i,
+                          duration: const Duration(milliseconds: 250),
+                          curve: Curves.easeOut,
+                        ),
                       ),
                   ],
                 ),
@@ -458,7 +656,9 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
 }
 
 /// Renders inside the fixed 16:9 canvas. Shows spinner while initializing and
-/// never changes the canvas geometry.
+/// never changes the canvas geometry. [initializeFuture] only triggers the
+/// rebuild: an initialised controller shows at once, so a fresh surface for
+/// an already-playing controller (variant swap) never flashes the spinner.
 class VideoSurface extends StatelessWidget {
   final VideoPlayerController? controller;
   final Future<void>? initializeFuture;
@@ -486,8 +686,7 @@ class VideoSurface extends StatelessWidget {
                 size: 48, color: Theme.of(context).colorScheme.outline),
           );
         }
-        final ready = snap.connectionState == ConnectionState.done &&
-            controller?.value.isInitialized == true;
+        final ready = controller?.value.isInitialized == true;
         if (!ready) return const Center(child: CircularProgressIndicator());
         final ctl = controller!;
         return Stack(

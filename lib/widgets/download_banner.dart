@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../main.dart';
+import 'download_dialogs.dart';
 
 /// Full-bleed status strip under the app bar: batch download progress
 /// (X/Y + line + Huỷ), the indeterminate "Đang huỷ…" state while a cancel is
@@ -17,6 +18,9 @@ class DownloadBanner extends StatelessWidget {
 
   /// Same horizontal inset as the settings sheet and the page content.
   static const _inset = 20.0;
+
+  /// Cancelling a batch with more than this many videos left asks first.
+  static const _confirmCancelAbove = 50;
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +55,14 @@ class DownloadBanner extends StatelessWidget {
           icon = Icons.cloud_download_outlined;
           label = l.bannerDownloading(finished, total);
           progress = finished / total;
-          onCancel = () => dl.cancelBatch();
+          onCancel = () async {
+            final left = dl.busyBatchCount + dl.pendingBatchCount;
+            if (left > _confirmCancelAbove &&
+                !await DownloadDialogs.confirmCancelBatch(context, left)) {
+              return;
+            }
+            await dl.cancelBatch();
+          };
         }
 
         return Material(

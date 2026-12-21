@@ -6,9 +6,11 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../main.dart';
+import '../models/browse_sections.dart';
 import '../models/word.dart';
 import '../config.dart' show CdnConfig;
 import '../services/dictionary_service.dart';
+import '../services/download_service.dart' show BatchSummary, VideoEntry;
 import '../services/settings_service.dart' show AppLanguage, ThemeChoice;
 import '../widgets/download_banner.dart';
 import '../widgets/download_dialogs.dart';
@@ -35,6 +37,12 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _searchMode = false;
   bool _favoritesOnly = false;
   HomeTab _tab = HomeTab.all;
+  StreamSubscription<BatchSummary>? _batchSub;
+
+  /// Language the browse list and search results were computed for: they
+  /// are redone only when it changes, not on every settings notification
+  /// (favorite toggles, theme…).
+  AppLanguage? _listLanguage;
 
   String? get _typeFilter => switch (_tab) {
     HomeTab.words => '0',
@@ -48,10 +56,12 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _init();
     App.settings.addListener(_onSettingsChanged);
+    _batchSub = App.downloads.batchEnded.listen(_onBatchEnded);
   }
 
   @override
   void dispose() {
+    _batchSub?.cancel();
     App.settings.removeListener(_onSettingsChanged);
     _searchController.dispose();
     super.dispose();
@@ -59,22 +69,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _init() async {
     try {
-      await Future.wait([App.dictionary.load(), App.settings.load()]);
-      _browseList = App.dictionary.browse(typeFilter: _typeFilter);
-      await App.downloads.initialize();
+      // Settings were loaded by main(); the list only needs the dictionary.
+      await App.dictionary.load();
+      _listLanguage = App.settings.language;
+      _browseList = _browse();
       if (!mounted) return;
       setState(() => _ready = true);
-      // Surface a silent downloader failure instead of degrading quietly.
-      if (CdnConfig.useCdn &&
-          !kIsWeb &&
-          (Platform.isAndroid || Platform.isIOS) &&
-          !App.downloads.active) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            _snack(context.l10n.cdnUnavailable);
-          }
-        });
-      }
       // First launch: show the onboarding once (re-openable in settings).
       if (!App.settings.introSeen) {
         WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -90,10 +90,6 @@ class _HomeScreenState extends State<HomeScreen> {
         await App.media.load();
         if (mounted) setState(() {});
       });
-      // Auto-*check* at startup (cheap manifest fetch); applying is manual.
-      if (App.downloads.active && App.settings.checkUpdates) {
-        unawaited(_startupUpdateCheck());
-      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -101,7 +97,73 @@ class _HomeScreenState extends State<HomeScreen> {
           _ready = true;
         });
       }
+      return;
     }
+    // Not awaited: the list is already up. Everything that needs downloads
+    // or the catalog awaits the same memoised initialize().
+    unawaited(_initDownloads());
+  }
+
+  /// Downloader start-up (catalog, sweep, native queue), off the critical
+  /// path of the first frame.
+  Future<void> _initDownloads() async {
+    await App.downloads.initialize();
+    if (!mounted) return;
+    // Surface a silent downloader failure instead of degrading quietly.
+    if (CdnConfig.useCdn &&
+        !kIsWeb &&
+        (Platform.isAndroid || Platform.isIOS) &&
+        !App.downloads.active) {
+      _snack(context.l10n.cdnUnavailable);
+    }
+    // Auto-*check* at startup (cheap manifest fetch); applying is manual.
+    // Runs even with nothing downloaded: the fetched manifest also becomes
+    // the verification catalog, so re-encoded CDN files can still be
+    // downloaded (iOS must download before playing).
+    if (App.downloads.active && App.settings.checkUpdates) {
+      unawaited(_startupUpdateCheck());
+    }
+  }
+
+  /// In-app summary once a download batch ends: done, or how many failed
+  /// with a retry for exactly those.
+  void _onBatchEnded(BatchSummary summary) {
+    if (!mounted) return;
+    final l = context.l10n;
+    final messenger = ScaffoldMessenger.of(context);
+    if (summary.interrupted) {
+      // A download-all of an earlier run was cut short (app killed).
+      messenger.showSnackBar(SnackBar(
+        content: Text(l.downloadAllInterrupted(summary.interruptedLeft)),
+        duration: const Duration(seconds: 15),
+        action: SnackBarAction(
+          label: l.resume,
+          onPressed: () => _downloadAll(confirm: false),
+        ),
+      ));
+      return;
+    }
+    if (summary.failed.isEmpty) {
+      messenger.showSnackBar(
+          SnackBar(content: Text(l.batchDone(summary.total))));
+      return;
+    }
+    messenger.showSnackBar(SnackBar(
+      content: Text(l.batchFailed(summary.failed.length, summary.total)),
+      duration: const Duration(seconds: 10),
+      action: SnackBarAction(
+        label: l.retry,
+        onPressed: () => _retryFailed(summary.failed),
+      ),
+    ));
+  }
+
+  Future<void> _retryFailed(List<VideoEntry> failed) async {
+    final dl = App.downloads;
+    final bytes = failed.fold(0, (a, e) => a + e.size);
+    if (!await DownloadDialogs.ensureNetworkOk(context, dl, bytes)) return;
+    if (!mounted) return;
+    _snack(context.l10n.downloadStarted(dl.enqueueAll(failed, continued: true)));
   }
 
   Future<void> _startupUpdateCheck() async {
@@ -117,7 +179,9 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _downloadAll() async {
+  /// The download-all button, and the resume of an interrupted one
+  /// ([confirm] false: the user just asked for it).
+  Future<void> _downloadAll({bool confirm = true}) async {
     final dl = App.downloads;
     if (!dl.active) return;
     final remaining = dl.remainingEntries();
@@ -126,7 +190,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _snack(context.l10n.allDownloaded);
       return;
     }
-    if (!await DownloadDialogs.confirmBatch(context, remaining.length, bytes)) {
+    if (confirm &&
+        !await DownloadDialogs.confirmBatch(context, remaining.length, bytes)) {
       return;
     }
     if (!mounted) return;
@@ -135,7 +200,8 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     if (!mounted) return;
-    final started = dl.enqueueAll(remaining);
+    final started =
+        dl.enqueueAll(remaining, continued: true, downloadAll: true);
     _snack(context.l10n.downloadStarted(started));
   }
 
@@ -179,30 +245,51 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onSettingsChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      // Before _init has built the lists there is nothing to redo.
+      if (_listLanguage == null || _listLanguage == App.settings.language) {
+        return;
+      }
+      // Language flipped: the search results (and their highlight offsets)
+      // belong to the old language, and so does the browse order when the
+      // headword language changed (en ↔ mixed keep English headwords).
+      final wasEnglish = _listLanguage != AppLanguage.vi;
+      _listLanguage = App.settings.language;
+      if (wasEnglish != App.settings.showsEnglish) _browseList = _browse();
+      if (_searchMode) _results = _search(_searchController.text);
+    });
   }
 
+  /// Browse list of the selected tab, in the order of the displayed
+  /// headword language.
+  List<Word> _browse() => App.dictionary.browse(
+        typeFilter: _typeFilter,
+        english: App.settings.showsEnglish,
+      );
+
+  /// The one search call (text field, tab switch, language change).
+  /// Untrimmed: a trailing space marks the last syllable complete
+  /// ("do " matches "do Thái", not "doanh trại").
+  List<SearchResult> _search(String query) {
+    final lang = App.settings.language;
+    return App.dictionary.search(
+      query,
+      typeFilter: _typeFilter,
+      searchEnglish: lang != AppLanguage.vi,
+      searchVietnamese: lang != AppLanguage.en,
+    );
+  }
+
+  /// Searching keeps the favorites filter: with favorites-only on, the
+  /// query searches within the favorites. Leaving search keeps the browse
+  /// list as it is (and so its scroll position): [_setTab] already kept it
+  /// in sync with the selected tab.
   void _onSearchChanged(String value) {
     final q = value.trim();
     setState(() {
       _searchMode = q.isNotEmpty;
-      if (_searchMode) {
-        // Untrimmed: a trailing space marks the last syllable complete
-        // ("do " matches "do Thái", not "doanh trại").
-        final lang = App.settings.language;
-        _results = App.dictionary.search(
-          value,
-          typeFilter: _typeFilter,
-          searchEnglish: lang != AppLanguage.vi,
-          searchVietnamese: lang != AppLanguage.en,
-        );
-      } else {
-        _results = const [];
-        // Leaving search: refresh the browse list for the tab that is selected
-        // *now* — the tab may have been changed while a query was active.
-        _browseList = App.dictionary.browse(typeFilter: _typeFilter);
-      }
-      _favoritesOnly = false;
+      _results = _searchMode ? _search(value) : const [];
     });
   }
 
@@ -211,16 +298,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _tab = t;
       // Keep the browse list in sync even while a search is running: if the
       // user clears the query afterwards, the list must belong to this tab.
-      _browseList = App.dictionary.browse(typeFilter: _typeFilter);
-      if (_searchMode) {
-        final lang = App.settings.language;
-        _results = App.dictionary.search(
-          _searchController.text,
-          typeFilter: _typeFilter,
-          searchEnglish: lang != AppLanguage.vi,
-          searchVietnamese: lang != AppLanguage.en,
-        );
-      }
+      _browseList = _browse();
+      if (_searchMode) _results = _search(_searchController.text);
     });
   }
 
@@ -262,11 +341,9 @@ class _HomeScreenState extends State<HomeScreen> {
               _favoritesOnly ? Icons.favorite : Icons.favorite_border,
               color: _favoritesOnly ? theme.colorScheme.error : null,
             ),
-            onPressed: () => setState(() {
-              _searchMode = false;
-              _searchController.clear();
-              _favoritesOnly = !_favoritesOnly;
-            }),
+            // The query stays: it then searches within (or beyond) the
+            // favorites.
+            onPressed: () => setState(() => _favoritesOnly = !_favoritesOnly),
           ),
           IconButton(
             tooltip: l.settingsTooltip,
@@ -297,7 +374,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           onChanged: _onSearchChanged,
                           textInputAction: TextInputAction.search,
                           decoration: InputDecoration(
-                            hintText: l.searchHint,
+                            hintText: _favoritesOnly
+                                ? l.searchFavoritesHint
+                                : l.searchHint,
                             prefixIcon: const Icon(Icons.search),
                             suffixIcon: _searchMode
                                 ? IconButton(
@@ -332,53 +411,87 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// The browse list stays mounted (offstage) while search results or the
+  /// favorites show, so coming back lands where the user left it. Each tab
+  /// also keeps its own position in PageStorage across tab switches.
   Widget _buildList() {
-    if (_searchMode) {
-      if (_results.isEmpty) {
-        return Center(
-          child: Text(
-            context.l10n.searchNoResults(_searchController.text.trim()),
-            style: Theme.of(context).textTheme.bodyLarge,
-          ),
-        );
-      }
-      return ListView.builder(
-        itemExtent: 64,
-        itemCount: _results.length,
-        itemBuilder: (_, i) =>
-            _WordTile(_results[i], onTap: () => _openWord(_results[i].word)),
-      );
-    }
-    if (_favoritesOnly) {
-      final favs = _browseList
-          .where((w) => App.settings.isFavorite(w))
-          .toList();
-      if (favs.isEmpty) {
-        return Center(
-          child: Text(
-            context.l10n.favoritesEmpty,
-            style: Theme.of(context).textTheme.bodyLarge,
-          ),
-        );
-      }
-      return ListView.builder(
-        itemExtent: 64,
-        itemCount: favs.length,
-        itemBuilder: (_, i) => _WordTile(
-          SearchResult(favs[i], -1, 0, 0),
-          onTap: () => _openWord(favs[i]),
+    final browseHidden = _searchMode || _favoritesOnly;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(
+          offstage: browseHidden,
+          child: TickerMode(enabled: !browseHidden, child: _buildBrowse()),
+        ),
+        if (_searchMode)
+          _buildSearchResults()
+        else if (_favoritesOnly)
+          _buildFavorites(),
+      ],
+    );
+  }
+
+  Widget _buildSearchResults() {
+    final query = _searchController.text.trim();
+    final results = _favoritesOnly
+        ? _results.where((r) => App.settings.isFavorite(r.word)).toList()
+        : _results;
+    if (results.isEmpty) {
+      return Center(
+        child: Text(
+          _favoritesOnly
+              ? context.l10n.searchNoFavoriteResults(query)
+              : context.l10n.searchNoResults(query),
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyLarge,
         ),
       );
     }
+    return ListView.builder(
+      itemExtent: 64,
+      itemCount: results.length,
+      itemBuilder: (_, i) =>
+          _WordTile(results[i], onTap: () => _openWord(results[i].word)),
+    );
+  }
+
+  Widget _buildFavorites() {
+    final favs = _browseList
+        .where((w) => App.settings.isFavorite(w))
+        .toList();
+    if (favs.isEmpty) {
+      return Center(
+        child: Text(
+          context.l10n.favoritesEmpty,
+          style: Theme.of(context).textTheme.bodyLarge,
+        ),
+      );
+    }
+    return ListView.builder(
+      itemExtent: 64,
+      itemCount: favs.length,
+      itemBuilder: (_, i) => _WordTile(
+        SearchResult(favs[i], -1, 0, 0),
+        onTap: () => _openWord(favs[i]),
+      ),
+    );
+  }
+
+  Widget _buildBrowse() {
     if (_browseList.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
     // Alphabet grouping for the big tabs; small curated tabs stay plain.
     bool group = _tab == HomeTab.all || _tab == HomeTab.words;
+    final english = App.settings.showsEnglish;
     return _GroupedBrowseList(
       key: ValueKey(_tab), // new state + ScrollController per tab, never shared
+      // Per tab and headword language: a language flip reorders the list,
+      // so an old offset would land somewhere unrelated.
+      storageKey: PageStorageKey<String>('browse.${_tab.name}.$english'),
       words: _browseList,
       group: group,
+      numeric: _tab == HomeTab.numbers, // type '1'
       onOpen: _openWord,
     );
   }
@@ -575,15 +688,18 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ],
                         ),
-                        TextButton.icon(
-                          icon: const Icon(Icons.slideshow, size: 18),
-                          label: Text(l.replayIntro),
-                          onPressed: () {
-                            Navigator.pop(sheetContext);
-                            _showIntro();
-                          },
-                        ),
                       ],
+                      // Outside the downloads block: web and the full flavor
+                      // have the intro too.
+                      if (!dl.active) const SizedBox(height: 12),
+                      TextButton.icon(
+                        icon: const Icon(Icons.slideshow, size: 18),
+                        label: Text(l.replayIntro),
+                        onPressed: () {
+                          Navigator.pop(sheetContext);
+                          _showIntro();
+                        },
+                      ),
                       const SizedBox(height: 16),
                       Text(
                         '${l.wordCount(App.dictionary.count)}\n\n'
@@ -659,14 +775,24 @@ class _CategoryTabs extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _GroupedBrowseList extends StatefulWidget {
+  /// Already in display order (DictionaryService.browse): Vietnamese
+  /// collation, or the English order when English headwords are shown.
   final List<Word> words;
   final bool group;
+
+  /// Numbers tab: natural numeric order ("2" before "10") instead.
+  final bool numeric;
   final ValueChanged<Word> onOpen;
+
+  /// Where the list keeps its scroll offset (PageStorage).
+  final PageStorageKey<String> storageKey;
 
   const _GroupedBrowseList({
     super.key,
+    required this.storageKey,
     required this.words,
     required this.group,
+    this.numeric = false,
     required this.onOpen,
   });
 
@@ -698,6 +824,7 @@ class _GroupedBrowseListState extends State<_GroupedBrowseList> {
     super.didUpdateWidget(old);
     if (!identical(old.words, widget.words) ||
         old.group != widget.group ||
+        old.numeric != widget.numeric ||
         _lastEnglish != _english) {
       _rebuildRows();
       if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -713,40 +840,21 @@ class _GroupedBrowseListState extends State<_GroupedBrowseList> {
   bool get _english => App.settings.showsEnglish; // headword language
   bool _lastEnglish = false; // rebuild rows when the language flips
 
-  // Sort/section key for the headword that is actually displayed: the English
-  // gloss in the English interface (so sections and the rail read A, B, C…),
-  // the Vietnamese word otherwise (the original behavior).
-  String _fold(Word w) =>
-      DictionaryService.foldAscii(w.displayWord(english: _english).toLowerCase())
-          .trim();
-
-  static String _sectionOf(String folded) {
-    if (folded.isEmpty) return '#';
-    final c = folded[0].toUpperCase();
-    final u = c.codeUnitAt(0);
-    return (u >= 65 && u <= 90) ? c : '#';
-  }
-
   void _rebuildRows() {
     _lastEnglish = _english;
-    // Sort key computed once per word, sorted by the folded form so that
-    // á, đ, ô… sort into their letter group instead of after 'z'.
-    final keyed = [for (final w in widget.words) (_fold(w), w)]
-      ..sort((a, b) {
-        final c = a.$1.compareTo(b.$1);
-        return c != 0
-            ? c
-            : a.$2.displayWord(english: _english)
-                .compareTo(b.$2.displayWord(english: _english));
-      });
+    // No re-sort here: the words arrive in display order (see [words]).
+    final words = widget.numeric
+        ? BrowseSections.numericOrder(widget.words)
+        : widget.words;
 
     final rows = <_Row>[];
     final headerIndex = <int>[];
     final railLetters = <String>[];
     var current = '';
-    for (final (folded, w) in keyed) {
+    for (final w in words) {
       if (widget.group) {
-        final s = _sectionOf(folded);
+        // A–Z (plus Đ in Vietnamese, right after D) — see sectionOf.
+        final s = BrowseSections.sectionOf(w, english: _english);
         if (s != current) {
           current = s;
           headerIndex.add(rows.length);
@@ -791,6 +899,7 @@ class _GroupedBrowseListState extends State<_GroupedBrowseList> {
     final list = ScrollConfiguration(
       behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
       child: ListView.builder(
+        key: widget.storageKey,
         controller: _scroll,
         itemCount: _rows.length,
         itemExtentBuilder: (i, _) =>
@@ -838,7 +947,7 @@ class _SectionHeader extends StatelessWidget {
 
 // ---------------------------------------------------------------------------
 
-/// A lean list tile: no Card. With 3,325 rows in the "Tất cả" tab, heavy
+/// A lean list tile: no Card. With 3,300+ rows in the "Tất cả" tab, heavy
 /// tiles make scrolling unusable. Definitions are not shown in lists
 /// (available in the detail screen). Vietnamese mode shows the original
 /// single-language row; English mode shows the English gloss as the headword

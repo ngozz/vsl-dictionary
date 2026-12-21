@@ -152,11 +152,23 @@ abstract class AppLocalizations {
   /// **'Lỗi tải dữ liệu:\n{error}'**
   String loadError(String error);
 
-  /// Snackbar when the downloader could not start and CDN mode is on.
+  /// Snackbar when the downloader could not start (lite flavor): downloads are off; Android still streams, iOS cannot play (it downloads before playing).
   ///
   /// In vi, this message translates to:
-  /// **'CDN không khả dụng — tải/phát trực tuyến bị tắt.'**
+  /// **'Hiện không thể tải video về máy. Trên iOS, video sẽ không phát được.'**
   String get cdnUnavailable;
+
+  /// Search field placeholder while the favorites-only filter is on.
+  ///
+  /// In vi, this message translates to:
+  /// **'Tìm trong yêu thích…'**
+  String get searchFavoritesHint;
+
+  /// Shown when a search within the favorites returns nothing.
+  ///
+  /// In vi, this message translates to:
+  /// **'Không có từ yêu thích nào khớp với “{query}”'**
+  String searchNoFavoriteResults(String query);
 
   /// No description provided for @tabAll.
   ///
@@ -380,6 +392,60 @@ abstract class AppLocalizations {
   /// **'Huỷ'**
   String get cancel;
 
+  /// In-app summary when a download batch finished without failures.
+  ///
+  /// In vi, this message translates to:
+  /// **'Đã tải xong {count} video.'**
+  String batchDone(int count);
+
+  /// In-app summary when some videos of a batch failed; shown with a Retry action.
+  ///
+  /// In vi, this message translates to:
+  /// **'{failed}/{total} video tải không thành công.'**
+  String batchFailed(int failed, int total);
+
+  /// No description provided for @retry.
+  ///
+  /// In vi, this message translates to:
+  /// **'Thử lại'**
+  String get retry;
+
+  /// In-app prompt at startup when a download-all of an earlier run was cut short (the app was closed); shown with a Resume action.
+  ///
+  /// In vi, this message translates to:
+  /// **'Tải toàn bộ bị gián đoạn — còn {count} video. Tiếp tục?'**
+  String downloadAllInterrupted(int count);
+
+  /// Action that resumes an interrupted download-all.
+  ///
+  /// In vi, this message translates to:
+  /// **'Tiếp tục'**
+  String get resume;
+
+  /// Confirmation before cancelling a large running batch.
+  ///
+  /// In vi, this message translates to:
+  /// **'Dừng tải xuống?'**
+  String get cancelBatchTitle;
+
+  /// No description provided for @cancelBatchBody.
+  ///
+  /// In vi, this message translates to:
+  /// **'Còn {count} video chưa tải xong. Các video đã tải vẫn được giữ lại.'**
+  String cancelBatchBody(int count);
+
+  /// No description provided for @keepDownloading.
+  ///
+  /// In vi, this message translates to:
+  /// **'Tiếp tục tải'**
+  String get keepDownloading;
+
+  /// No description provided for @stopDownloading.
+  ///
+  /// In vi, this message translates to:
+  /// **'Dừng tải'**
+  String get stopDownloading;
+
   /// No description provided for @deleteTitle.
   ///
   /// In vi, this message translates to:
@@ -391,6 +457,12 @@ abstract class AppLocalizations {
   /// In vi, this message translates to:
   /// **'Xoá {count} video đã tải (~{size})? Video sẽ phát trực tuyến từ CDN.'**
   String deleteBody(int count, String size);
+
+  /// Extra line in the delete-all confirmation while downloads are running.
+  ///
+  /// In vi, this message translates to:
+  /// **'Các lượt tải đang chạy cũng sẽ bị huỷ.'**
+  String get deleteCancelsDownloads;
 
   /// No description provided for @delete.
   ///
@@ -560,6 +632,18 @@ abstract class AppLocalizations {
   /// **'Bạn có thể đổi lại bất cứ lúc nào trong Cài đặt.'**
   String get languageSubtitle;
 
+  /// Onboarding step after the language: default sign region.
+  ///
+  /// In vi, this message translates to:
+  /// **'Chọn vùng ký hiệu'**
+  String get regionStepTitle;
+
+  /// No description provided for @regionStepSubtitle.
+  ///
+  /// In vi, this message translates to:
+  /// **'Video sẽ ưu tiên ký hiệu của vùng này. Bạn có thể đổi lại trong Cài đặt.'**
+  String get regionStepSubtitle;
+
   /// No description provided for @introWelcomeTitle.
   ///
   /// In vi, this message translates to:
@@ -596,41 +680,41 @@ abstract class AppLocalizations {
   /// **'Dữ liệu từ dự án “NgonTay” — bản số hóa của Từ điển Ký hiệu Việt Nam (qipedc.moet.gov.vn, Trung tâm Ký hiệu Việt Nam / Bộ Giáo dục và Đào tạo). Ứng dụng dùng làm cá nhân, không phải tác phẩm gốc. Chúc học tốt!'**
   String get introSourceBody;
 
-  /// Android download notification title while a batch runs.
+  /// Android notification channel for batch downloads (shown in system settings).
   ///
   /// In vi, this message translates to:
-  /// **'Đang tải trong nền'**
-  String get notifRunningTitle;
+  /// **'Tải video'**
+  String get notifChannelName;
 
-  /// Android download notification body; total is the batch size.
+  /// Batch download notification title (Android) and Live Activity title (iOS 26+).
   ///
   /// In vi, this message translates to:
-  /// **'{total} video (~{size})'**
-  String notifRunningBody(int total, String size);
+  /// **'Đang tải video'**
+  String get notifRunningTitle;
 
   /// No description provided for @notifCompleteTitle.
   ///
   /// In vi, this message translates to:
-  /// **'Hoàn tất tải'**
+  /// **'Đã tải xong'**
   String get notifCompleteTitle;
 
-  /// Android notification body at 100%.
+  /// Android notification body when a batch finished without failures.
   ///
   /// In vi, this message translates to:
-  /// **'Đã tải xong {token} video'**
-  String notifCompleteBody(String token);
+  /// **'Đã tải {count} video về máy'**
+  String notifCompleteBody(int count);
 
   /// No description provided for @notifErrorTitle.
   ///
   /// In vi, this message translates to:
-  /// **'Lỗi tải từ điển'**
+  /// **'Một số video chưa tải được'**
   String get notifErrorTitle;
 
-  /// Android notification body when downloads failed.
+  /// Android notification body when some videos of a batch failed.
   ///
   /// In vi, this message translates to:
-  /// **'{token} lỗi'**
-  String notifErrorBody(String token);
+  /// **'{failed}/{total} video tải không thành công'**
+  String notifErrorBody(int failed, int total);
 }
 
 class _AppLocalizationsDelegate
