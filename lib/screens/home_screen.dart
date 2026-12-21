@@ -3,12 +3,14 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart' show PackageInfo;
 
 import '../l10n/l10n.dart';
 import '../main.dart';
 import '../models/browse_sections.dart';
 import '../models/word.dart';
 import '../config.dart' show CdnConfig;
+import '../services/app_version.dart';
 import '../services/dictionary_service.dart';
 import '../services/download_service.dart' show BatchSummary, VideoEntry;
 import '../services/settings_service.dart' show AppLanguage, ThemeChoice;
@@ -38,6 +40,10 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _favoritesOnly = false;
   HomeTab _tab = HomeTab.all;
   StreamSubscription<BatchSummary>? _batchSub;
+  StreamSubscription<void>? _stallSub;
+
+  /// The background-stall hint is shown at most once per app session.
+  static bool _stallHintShown = false;
 
   /// Language the browse list and search results were computed for: they
   /// are redone only when it changes, not on every settings notification
@@ -57,11 +63,14 @@ class _HomeScreenState extends State<HomeScreen> {
     _init();
     App.settings.addListener(_onSettingsChanged);
     _batchSub = App.downloads.batchEnded.listen(_onBatchEnded);
+    _stallSub = App.downloads.backgroundStall.listen(_onBackgroundStall);
+    unawaited(AppVersion.load()); // the settings footer shows it
   }
 
   @override
   void dispose() {
     _batchSub?.cancel();
+    _stallSub?.cancel();
     App.settings.removeListener(_onSettingsChanged);
     _searchController.dispose();
     super.dispose();
@@ -155,6 +164,17 @@ class _HomeScreenState extends State<HomeScreen> {
         label: l.retry,
         onPressed: () => _retryFailed(summary.failed),
       ),
+    ));
+  }
+
+  /// Android: the batch made no progress while the app was in the
+  /// background (typically a firewall/VPN app blocking background network).
+  void _onBackgroundStall(void _) {
+    if (!mounted || _stallHintShown) return;
+    _stallHintShown = true;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(context.l10n.backgroundStallHint),
+      duration: const Duration(seconds: 10),
     ));
   }
 
@@ -705,6 +725,21 @@ class _HomeScreenState extends State<HomeScreen> {
                         '${l.wordCount(App.dictionary.count)}\n\n'
                         '${l.dataCredit}',
                         style: muted,
+                      ),
+                      FutureBuilder<PackageInfo?>(
+                        future: AppVersion.load(),
+                        initialData: AppVersion.info,
+                        builder: (_, snap) {
+                          final info = snap.data;
+                          if (info == null) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              l.appVersion(info.version, info.buildNumber),
+                              style: muted,
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),

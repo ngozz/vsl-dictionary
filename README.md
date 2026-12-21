@@ -43,6 +43,18 @@ Language Dictionary at [qipedc.moet.gov.vn/dictionary](https://qipedc.moet.gov.v
   `VSL Dictionary Full` (all videos bundled). They install side by side
   because the full build uses `com.ngozz.vslDictionary.full`.
 
+### Requirements
+
+- **Android 7.0+.** On Android 13+ the app asks for notification permission
+  the first time you download everything; the download notification shows
+  live progress and a Cancel button.
+- **iOS 15.0+.** On iOS 26+, "download all" also shows its progress as a
+  Live Activity (when installed normally through SideStore/AltStore; it
+  doesn't work inside LiveContainer).
+- **Firewall / VPN apps** that block apps in the background (e.g. Rethink
+  DNS) stop downloads as soon as you leave the app. Allow VSL Dictionary to use the
+  network in the background there.
+
 ## Screenshots
 
 English UI:
@@ -123,9 +135,10 @@ flutter build ios --no-codesign --flavor full  # iOS with bundled videos
 |---|---|
 | Push commit whose **message contains `[build]`** | Builds **both variants**: Android APK + unsigned iOS IPA + Web |
 | **Manual** (`workflow_dispatch`) | Same, any time |
-| Any other push | CI skipped on purpose |
+| Any other push, or a pull request | Only **Checks** (`checks.yml`): analyze + test, no build or release |
 
-Each build run **creates a GitHub Release** (`v<run-number>`) containing
+Each successful build **creates a GitHub Release**, tagged
+`build-<N>` and named `VSL Dictionary <version> (<N>)`, containing
 **both variants**, built from the same commit:
 
 - `vsl-dictionary-android.apk` — `lite` flavor: streams sign videos from the
@@ -140,6 +153,14 @@ The web artifact is also **deployed to GitHub Pages** automatically on each
 `main` build (base path is baked at build time so it works under
 `/<repo>/`). The online app is available at
 `https://ngozz.github.io/vsl-dictionary/`.
+
+**Versioning.** The version name comes from `pubspec.yaml`
+(`version: 1.1.0+1`; bump the name by hand). CI sets the build number to the
+highest `build-<N>` tag + 1, so it only grows with successful builds: plain
+pushes and failed builds don't use one up. The APK, the IPA and the
+SideStore/AltStore source all carry the same `<version> (<N>)`, which is what
+lets SideStore/AltStore offer updates. GitHub Pages is deployed only after
+the release exists, so the source never points at an older IPA.
 
 Thinking about Play Store or F-Droid? See [PUBLISHING.md](PUBLISHING.md).
 
