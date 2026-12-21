@@ -101,8 +101,8 @@
   "@downloadedSummary": {
     "description": "How many videos are stored locally and their total size.",
     "placeholders": {
-      "done": { "type": "int", "format": "decimalPattern" },
-      "total": { "type": "int", "format": "decimalPattern" },
+      "done": { "type": "int" },
+      "total": { "type": "int" },
       "size": { "type": "String" }
     }
   },
@@ -116,7 +116,7 @@
   "@wordCount": {
     "description": "Footer line with the number of dictionary entries.",
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
   "dataCredit": "Dữ liệu từ dự án “NgonTay”.",
@@ -129,13 +129,13 @@
   "downloadStarted": "Đã bắt đầu tải {count} video…",
   "@downloadStarted": {
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
   "deletedVideos": "Đã xoá {count} video.",
   "@deletedVideos": {
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
   "updateCheckFailed": "Không thể kiểm tra: {error}",
@@ -149,16 +149,16 @@
   "bannerDeleting": "Đang xoá {done}/{total} video…",
   "@bannerDeleting": {
     "placeholders": {
-      "done": { "type": "int", "format": "decimalPattern" },
-      "total": { "type": "int", "format": "decimalPattern" }
+      "done": { "type": "int" },
+      "total": { "type": "int" }
     }
   },
   "bannerCanceling": "Đang huỷ tải…",
   "bannerDownloading": "Đang tải {done}/{total} video…",
   "@bannerDownloading": {
     "placeholders": {
-      "done": { "type": "int", "format": "decimalPattern" },
-      "total": { "type": "int", "format": "decimalPattern" }
+      "done": { "type": "int" },
+      "total": { "type": "int" }
     }
   },
   "cancel": "Huỷ",
@@ -166,15 +166,15 @@
   "@batchDone": {
     "description": "In-app summary when a download batch finished without failures.",
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
   "batchFailed": "{failed}/{total} video tải không thành công.",
   "@batchFailed": {
     "description": "In-app summary when some videos of a batch failed; shown with a Retry action.",
     "placeholders": {
-      "failed": { "type": "int", "format": "decimalPattern" },
-      "total": { "type": "int", "format": "decimalPattern" }
+      "failed": { "type": "int" },
+      "total": { "type": "int" }
     }
   },
   "retry": "Thử lại",
@@ -182,7 +182,7 @@
   "@downloadAllInterrupted": {
     "description": "In-app prompt at startup when a download-all of an earlier run was cut short (the app was closed); shown with a Resume action.",
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
   "resume": "Tiếp tục",
@@ -196,7 +196,7 @@
   "cancelBatchBody": "Còn {count} video chưa tải xong. Các video đã tải vẫn được giữ lại.",
   "@cancelBatchBody": {
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
   "keepDownloading": "Tiếp tục tải",
@@ -206,7 +206,7 @@
   "deleteBody": "Xoá {count} video đã tải (~{size})? Video sẽ phát trực tuyến từ CDN.",
   "@deleteBody": {
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" },
+      "count": { "type": "int" },
       "size": { "type": "String" }
     }
   },
@@ -219,7 +219,7 @@
   "batchBody": "Sẽ tải {count} video (~{size}).\nNên dùng Wi-Fi. Tiếp tục?",
   "@batchBody": {
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" },
+      "count": { "type": "int" },
       "size": { "type": "String" }
     }
   },
@@ -237,7 +237,7 @@
   "updateBody": "{count} video có bản mới (~{size}). Cập nhật để dùng bản mới nhất.",
   "@updateBody": {
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" },
+      "count": { "type": "int" },
       "size": { "type": "String" }
     }
   },
@@ -245,7 +245,7 @@
   "updateStarted": "Đang tải lại {count} video cập nhật…",
   "@updateStarted": {
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
 
@@ -297,7 +297,7 @@
   "@notifCompleteBody": {
     "description": "Android notification body when a batch finished without failures.",
     "placeholders": {
-      "count": { "type": "int", "format": "decimalPattern" }
+      "count": { "type": "int" }
     }
   },
   "notifErrorTitle": "Một số video chưa tải được",
@@ -305,8 +305,8 @@
   "@notifErrorBody": {
     "description": "Android notification body when some videos of a batch failed.",
     "placeholders": {
-      "failed": { "type": "int", "format": "decimalPattern" },
-      "total": { "type": "int", "format": "decimalPattern" }
+      "failed": { "type": "int" },
+      "total": { "type": "int" }
     }
   }
 }

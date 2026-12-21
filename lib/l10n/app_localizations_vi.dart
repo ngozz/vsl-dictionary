@@ -108,15 +108,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String downloadedSummary(int done, int total, String size) {
-    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.decimalPattern(
-      localeName,
-    );
-    final String doneString = doneNumberFormat.format(done);
-    final intl.NumberFormat totalNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String totalString = totalNumberFormat.format(total);
-
-    return 'Đã tải: $doneString/$totalString video ($size)';
+    return 'Đã tải: $done/$total video ($size)';
   }
 
   @override
@@ -140,11 +132,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String wordCount(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Số từ: $countString';
+    return 'Số từ: $count';
   }
 
   @override
@@ -158,20 +146,12 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String downloadStarted(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Đã bắt đầu tải $countString video…';
+    return 'Đã bắt đầu tải $count video…';
   }
 
   @override
   String deletedVideos(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Đã xoá $countString video.';
+    return 'Đã xoá $count video.';
   }
 
   @override
@@ -184,15 +164,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String bannerDeleting(int done, int total) {
-    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.decimalPattern(
-      localeName,
-    );
-    final String doneString = doneNumberFormat.format(done);
-    final intl.NumberFormat totalNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String totalString = totalNumberFormat.format(total);
-
-    return 'Đang xoá $doneString/$totalString video…';
+    return 'Đang xoá $done/$total video…';
   }
 
   @override
@@ -200,15 +172,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String bannerDownloading(int done, int total) {
-    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.decimalPattern(
-      localeName,
-    );
-    final String doneString = doneNumberFormat.format(done);
-    final intl.NumberFormat totalNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String totalString = totalNumberFormat.format(total);
-
-    return 'Đang tải $doneString/$totalString video…';
+    return 'Đang tải $done/$total video…';
   }
 
   @override
@@ -216,23 +180,12 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String batchDone(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Đã tải xong $countString video.';
+    return 'Đã tải xong $count video.';
   }
 
   @override
   String batchFailed(int failed, int total) {
-    final intl.NumberFormat failedNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String failedString = failedNumberFormat.format(failed);
-    final intl.NumberFormat totalNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String totalString = totalNumberFormat.format(total);
-
-    return '$failedString/$totalString video tải không thành công.';
+    return '$failed/$total video tải không thành công.';
   }
 
   @override
@@ -240,11 +193,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String downloadAllInterrupted(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Tải toàn bộ bị gián đoạn — còn $countString video. Tiếp tục?';
+    return 'Tải toàn bộ bị gián đoạn — còn $count video. Tiếp tục?';
   }
 
   @override
@@ -255,11 +204,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String cancelBatchBody(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Còn $countString video chưa tải xong. Các video đã tải vẫn được giữ lại.';
+    return 'Còn $count video chưa tải xong. Các video đã tải vẫn được giữ lại.';
   }
 
   @override
@@ -273,11 +218,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String deleteBody(int count, String size) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Xoá $countString video đã tải (~$size)? Video sẽ phát trực tuyến từ CDN.';
+    return 'Xoá $count video đã tải (~$size)? Video sẽ phát trực tuyến từ CDN.';
   }
 
   @override
@@ -291,11 +232,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String batchBody(int count, String size) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Sẽ tải $countString video (~$size).\nNên dùng Wi-Fi. Tiếp tục?';
+    return 'Sẽ tải $count video (~$size).\nNên dùng Wi-Fi. Tiếp tục?';
   }
 
   @override
@@ -320,11 +257,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String updateBody(int count, String size) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return '$countString video có bản mới (~$size). Cập nhật để dùng bản mới nhất.';
+    return '$count video có bản mới (~$size). Cập nhật để dùng bản mới nhất.';
   }
 
   @override
@@ -332,11 +265,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String updateStarted(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Đang tải lại $countString video cập nhật…';
+    return 'Đang tải lại $count video cập nhật…';
   }
 
   @override
@@ -427,11 +356,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String notifCompleteBody(int count) {
-    final intl.NumberFormat countNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String countString = countNumberFormat.format(count);
-
-    return 'Đã tải $countString video về máy';
+    return 'Đã tải $count video về máy';
   }
 
   @override
@@ -439,13 +364,6 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String notifErrorBody(int failed, int total) {
-    final intl.NumberFormat failedNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String failedString = failedNumberFormat.format(failed);
-    final intl.NumberFormat totalNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String totalString = totalNumberFormat.format(total);
-
-    return '$failedString/$totalString video tải không thành công';
+    return '$failed/$total video tải không thành công';
   }
 }
