@@ -66,6 +66,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates package:flutter/material.dart (material_ui
+          # split), which fails `flutter analyze`. Bump deliberately.
+          flutter-version: 3.47.8
           cache: true
 
       - name: Install dependencies
@@ -101,6 +104,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates package:flutter/material.dart (material_ui
+          # split), which fails `flutter analyze`. Bump deliberately.
+          flutter-version: 3.47.8
           cache: true
 
       # Web builds use the default (lite) flavor, so the full-only data/videos
@@ -155,6 +161,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates package:flutter/material.dart (material_ui
+          # split), which fails `flutter analyze`. Bump deliberately.
+          flutter-version: 3.47.8
           cache: true
 
       - name: Decode signing keystore
@@ -209,6 +218,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates package:flutter/material.dart (material_ui
+          # split), which fails `flutter analyze`. Bump deliberately.
+          flutter-version: 3.47.8
           cache: true
 
       # lite is the default flavor, but pass it explicitly so the artifact
@@ -251,6 +263,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates package:flutter/material.dart (material_ui
+          # split), which fails `flutter analyze`. Bump deliberately.
+          flutter-version: 3.47.8
           cache: true
 
       - name: Build unsigned iOS app
@@ -298,6 +313,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates package:flutter/material.dart (material_ui
+          # split), which fails `flutter analyze`. Bump deliberately.
+          flutter-version: 3.47.8
           cache: true
 
       # Explicit lite flavor: Release-lite builds no bundled videos.
