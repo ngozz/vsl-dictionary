@@ -188,20 +188,31 @@ int nextBatchTotal(int current,
 }
 
 /// Whether a batch seems to have stalled while the app was in the
-/// background: it is still [running] (not canceling), the app was away for
-/// at least [minAway], not one more file finished meanwhile, and the device
-/// is [online]. The usual cause is a firewall/VPN app that blocks background
-/// network access (Android); the app then shows a hint.
+/// background: it is still [running] (not canceling) and is the batch that
+/// ran at the pause ([sameBatch]: not a new one started after it ended), the
+/// app was away for at least [minAway], nothing moved meanwhile (not one more
+/// file finished, not one more byte fetched: a slow network still moves
+/// bytes), and the device is [online]. The usual cause is a firewall/VPN app
+/// that blocks background network access (Android); the app then shows a
+/// hint.
 @visibleForTesting
 bool backgroundStallSuspected({
   required bool running,
+  required bool sameBatch,
   required Duration away,
   required int finishedBefore,
   required int finishedAfter,
+  required int bytesBefore,
+  required int bytesAfter,
   required bool online,
   Duration minAway = const Duration(seconds: 45),
 }) =>
-    running && online && away >= minAway && finishedAfter <= finishedBefore;
+    running &&
+    sameBatch &&
+    online &&
+    away >= minAway &&
+    finishedAfter <= finishedBefore &&
+    bytesAfter <= bytesBefore;
 
 /// Which download attempt is current for each video.
 ///
@@ -264,6 +275,11 @@ class DownloadAttempts {
     return true;
   }
 
+  /// Whether [claim] would adopt [taskId] as a leftover this run never saw
+  /// (rather than confirm an attempt it already has).
+  bool wouldAdopt(String taskId, String name) =>
+      !_current.containsKey(name) && !_names.containsKey(taskId);
+
   /// Ends [name]'s current attempt: its later updates are stale. Returns its
   /// task id, if it had one.
   String? release(String name) => _current.remove(name);
@@ -292,10 +308,12 @@ class DownloadAttempts {
 /// the plugin's native holding queue.
 ///
 /// When the app is backgrounded the whole pending list is handed to the
-/// native queue: the Dart side gets no download updates while backgrounded
-/// (so it cannot refill), and the native holding queue drips the tasks at
-/// [_maxConcurrent] on its own. The plugin posts no notifications, so a large
-/// native queue no longer schedules notification jobs per task.
+/// native queue. Task updates do reach Dart while the process lives, but the
+/// OS may freeze or kill a backgrounded process at any time, and then nothing
+/// on the Dart side would refill a partial window; the native holding queue
+/// drips the tasks at [_maxConcurrent] on its own, without Dart. The plugin
+/// posts no notifications, so a large native queue no longer schedules
+/// notification jobs per task.
 class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   static const _dirName = 'videos';
   static const _taskGroup = 'vsl_downloads';
@@ -334,7 +352,25 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   /// thereby deletes — a file while it is being hashed.
   final Map<String, String> _verifying = {};
   Future<void> _enqueueChain = Future<void>.value(); // serialises enqueues
+
+  /// The plugin's re-enqueue of tasks a killed process lost (see
+  /// [_rescheduleKilledTasks]); done once all of them are registered.
+  Future<void> _rescheduling = Future<void>.value();
+
+  /// False until every task the reschedule brought back has been adopted:
+  /// before that, an adopted batch that settles is not the whole rest of an
+  /// earlier download-all, so the interrupted check waits.
+  bool _adopted = false;
+
+  /// Groups a full cancel (or delete-all) emptied before [_adopted]: what
+  /// the reschedule brings back of them belonged to what was cancelled. It
+  /// is neither claimed (see [_claim]) nor adopted, and the sweeps stop it.
+  final Set<String> _droppedLeftoverGroups = <String>{};
+
   bool _canceling = false;
+
+  /// Bumped whenever a batch ends: it settles, or is cancelled or deleted.
+  int _batchGeneration = 0;
   int _batchTotal = 0; // baked total of the current batch (notification/UI)
   int _batchBytes = 0; // baked byte total of the current batch (notification)
   int _deleteDone = 0;
@@ -356,9 +392,10 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, VideoEntry> _remoteByName = {};
 
   /// Set while a user-started "download all" runs. The app-side queue lives
-  /// in memory only: a killed process leaves just the native tasks, so on
-  /// the next launch this tells an interrupted download-all apart from a
-  /// finished batch (see [_reportInterrupted]).
+  /// in memory only: a killed process leaves just the native tasks (and
+  /// those the plugin reschedules), so on the next launch this tells an
+  /// interrupted download-all apart from a finished batch (see
+  /// [_reportInterrupted]).
   static const _downloadAllKey = 'vsl.download_all_incomplete';
   bool _downloadAllMarked = false; // the persisted marker is set
   bool _downloadAllOwned = false; // ...by a download-all of this process
@@ -375,11 +412,12 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   /// The batch's notification (Android) / Live Activity (iOS 26+).
   final BatchProgress _batchProgress = BatchProgress.instance;
 
-  /// Background-stall detection (Android): the batch's finished count and
-  /// the time when the app was paused, and the check pending after a resume.
+  /// Background-stall detection (Android): where the batch stood when the
+  /// app was paused (finished files, done bytes, which batch, when), and the
+  /// check pending after a resume.
   static const _stallSettle = Duration(seconds: 5);
   static final bool _stallHints = !kIsWeb && Platform.isAndroid;
-  ({int finished, DateTime at})? _pausedBatch;
+  ({int finished, int bytes, int generation, DateTime at})? _pausedBatch;
   Timer? _stallCheck;
   final StreamController<void> _backgroundStall =
       StreamController<void>.broadcast();
@@ -552,24 +590,31 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
         await _dl.configure(
             globalConfig: (Config.holdingQueue, (_maxConcurrent, null, null)));
         // No plugin notifications: the batch progress is app-owned (see
-        // BatchProgress) and single-word downloads stay silent.
-        await _dl.start(autoCleanDatabase: true);
+        // BatchProgress) and single-word downloads stay silent. The plugin's
+        // own reschedule would run on a timer, after the adoption below:
+        // it runs here, before it (see _rescheduleKilledTasks).
+        await _dl.start(
+            autoCleanDatabase: true, doRescheduleKilledTasks: false);
+        final rescheduled = await _rescheduleKilledTasks();
         await _adoptNativeTasks();
+        _adopted = rescheduled;
         // Launched by the Cancel action of a notification the previous
         // process left behind. Always consumed: that also removes the
         // leftover notification. Only a batch still running natively (now
-        // adopted) has anything to cancel; either way nothing is resumed.
+        // adopted, or still being rescheduled) has anything to cancel;
+        // either way nothing is resumed.
         if (await _batchProgress.consumeLaunchCancel()) {
-          if (_batchTotal > 0) {
+          if (_batchTotal > 0 || !rescheduled) {
             unawaited(cancelBatch());
           } else {
             _setDownloadAllMarker(false);
           }
-        } else if (_downloadAllMarked && !_batchOpen) {
-          // An interrupted download-all with nothing of it left running:
-          // say so now (one still running reports when it settles).
-          _reportInterrupted();
+        } else if (rescheduled) {
+          _checkInterrupted();
         }
+        // The reschedule outlasted the wait: the rest is adopted (and the
+        // interrupted check made) once it is done.
+        if (!rescheduled) unawaited(_rescheduling.then((_) => _adoptLate()));
       }
     } catch (e) {
       debugPrint('[DOWNLOAD] init failed: $e');
@@ -699,11 +744,72 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Re-attaches tasks that survived from the previous app run (native
-  /// queue, background URLSession), so the banner counts them and cancel /
-  /// delete-all can stop them.
-  Future<void> _adoptNativeTasks() async {
+  /// How long start-up waits for [_rescheduleKilledTasks] before it goes on
+  /// without it (the screens wait for start-up).
+  static const _rescheduleWait = Duration(seconds: 10);
+
+  /// Re-enqueues the tasks the plugin's database still records as queued or
+  /// running but the native side no longer has: its holding queue lives in
+  /// memory only, so a killed process loses a whole background flush.
+  ///
+  /// Runs before the adoption, so the rescheduled tasks are native by then:
+  /// adopted into the batch (banner, notification, cancel) and counted as
+  /// busy before the interrupted check. Never throws; false when it is still
+  /// running after [_rescheduleWait] (its rest is adopted by [_adoptLate]).
+  Future<bool> _rescheduleKilledTasks() async {
+    final done = _dl.rescheduleKilledTasks().then<void>((r) {
+      final (ok, failed) = r;
+      if (ok.isNotEmpty || failed.isNotEmpty) {
+        debugPrint('[DOWNLOAD] rescheduled ${ok.length} killed tasks '
+            '(${failed.length} failed)');
+      }
+    }, onError: (Object e) {
+      debugPrint('[DOWNLOAD] reschedule: $e');
+    });
+    _rescheduling = done;
+    var settled = true;
+    await done.timeout(_rescheduleWait, onTimeout: () {
+      settled = false;
+    });
+    return settled;
+  }
+
+  /// The reschedule outlasted start-up and is done now: adopts what it
+  /// re-enqueued since, stops duplicates of attempts made meanwhile, and
+  /// makes the interrupted check start-up deferred.
+  Future<void> _adoptLate() async {
+    await _adoptNativeTasks();
     for (final group in const [_taskGroup, _playGroup]) {
+      await _cancelUntracked(group)
+          .timeout(const Duration(seconds: 10))
+          .catchError((Object err) {
+        debugPrint('[DOWNLOAD] late sweep $group: $err');
+      });
+    }
+    _adopted = true;
+    _checkInterrupted();
+    notifyListeners();
+  }
+
+  /// An interrupted download-all of an earlier run with nothing of it left
+  /// running: say so now (one still running reports when it settles).
+  void _checkInterrupted() {
+    if (_downloadAllMarked && !_downloadAllOwned && !_batchOpen) {
+      _reportInterrupted();
+    }
+  }
+
+  /// Re-attaches tasks that survived from the previous app run (native
+  /// queue, background URLSession, or rescheduled), so the banner counts
+  /// them and cancel / delete-all can stop them. Each gets its expected
+  /// size/sha256 from the merged catalog.
+  Future<void> _adoptNativeTasks() async {
+    var added = 0;
+    var addedBytes = 0;
+    for (final group in const [_taskGroup, _playGroup]) {
+      // Emptied by a cancel during a late reschedule: its leftovers (even
+      // those an update claimed before the cancel) go to the sweep instead.
+      if (_droppedLeftoverGroups.contains(group)) continue;
       try {
         for (final task in await _dl.allTasks(group: group)) {
           final name = _nameOf(task);
@@ -714,18 +820,26 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
           // has another attempt stays out.
           if (!_claim(task, name)) continue;
           _status[name] = s ?? TaskStatus.enqueued;
-          _taskGroups[name] = group;
           final e = _catalogByName[name];
+          if (group == _taskGroup && _taskGroups[name] != group) {
+            added++;
+            addedBytes += e?.size ?? 0;
+          }
+          _taskGroups[name] = group;
           if (e != null) _expect[task.taskId] = e;
         }
       } catch (e) {
         debugPrint('[DOWNLOAD] adopt $group: $e');
       }
     }
+    // Like an enqueue: an idle batch takes what is outstanding, a running
+    // one (a late adoption) grows by what joined it.
     final outstanding = busyBatchCount + pendingBatchCount;
-    if (outstanding > _batchTotal) _batchTotal = outstanding;
-    final bytes = _remainingBatchBytes();
-    if (bytes > _batchBytes) _batchBytes = bytes;
+    _batchTotal =
+        nextBatchTotal(_batchTotal, outstanding: outstanding, added: added);
+    final remaining = _remainingBatchBytes();
+    final grown = _batchBytes > 0 ? _batchBytes + addedBytes : 0;
+    _batchBytes = grown > remaining ? grown : remaining;
     // A batch from the previous run still reports when it ends.
     if (outstanding > 0) _batchOpen = true;
   }
@@ -829,7 +943,15 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   /// Whether [task] is the current attempt for [name]; a task from a
   /// previous run becomes it when [name] has none (see
   /// [DownloadAttempts.claim]). Nothing is replaced, so no expectation goes.
-  bool _claim(Task task, String name) => _attempts.claim(task.taskId, name);
+  /// Not in a group a cancel emptied while the reschedule still ran (see
+  /// [_droppedLeftoverGroups]): such a leftover lands only to be stopped.
+  bool _claim(Task task, String name) {
+    if (_droppedLeftoverGroups.contains(task.group) &&
+        _attempts.wouldAdopt(task.taskId, name)) {
+      return false;
+    }
+    return _attempts.claim(task.taskId, name);
+  }
 
   /// Discards any old copy, then natively enqueues one task.
   ///
@@ -895,11 +1017,13 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   /// Called when the app is backgrounded: hand the pending list to the native
   /// queue so downloads continue after the Dart isolate is suspended.
   ///
-  /// Everything is flushed, on Android too: backgrounded, the Dart side
-  /// receives no task updates and cannot refill a partial window (downloads
+  /// Everything is flushed, on Android too. Task updates do reach Dart while
+  /// the process lives, but a backgrounded process can be frozen or killed
+  /// at any time, and then nothing would refill a partial window (downloads
   /// stalled until the app was reopened). The native holding queue keeps
-  /// concurrency at [_maxConcurrent], and if the process dies, the plugin's
-  /// task tracking reschedules the rest on the next start.
+  /// going without Dart, at [_maxConcurrent]. It lives in memory only: if the
+  /// process dies, the plugin's database still records the tasks as queued,
+  /// and [_rescheduleKilledTasks] re-enqueues them on the next start.
   void _flushPendingToNative() {
     if (_pending.isEmpty) return;
     final limit = _pending.length;
@@ -953,9 +1077,19 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   void _notePause() {
     _stallCheck?.cancel();
     _stallCheck = null;
-    _pausedBatch = _stallHints && _batchRunning
-        ? (finished: _batchState().finished, at: DateTime.now())
-        : null;
+    if (!_stallHints || !_batchRunning) {
+      _pausedBatch = null;
+      return;
+    }
+    final s = _batchState();
+    _pausedBatch = (
+      finished: s.finished,
+      // Per finished file: tasks report status only (no progress ticks),
+      // and a sign video is small.
+      bytes: s.doneBytes,
+      generation: _batchGeneration,
+      at: DateTime.now(),
+    );
   }
 
   /// Once the updates held back while in the background had [_stallSettle]
@@ -969,11 +1103,15 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     _stallCheck = Timer(_stallSettle, () async {
       _stallCheck = null;
       final running = _batchRunning;
+      final now = running ? _batchState() : null;
       final stalled = backgroundStallSuspected(
         running: running,
+        sameBatch: paused.generation == _batchGeneration,
         away: away,
         finishedBefore: paused.finished,
-        finishedAfter: running ? _batchState().finished : paused.finished,
+        finishedAfter: now?.finished ?? paused.finished,
+        bytesBefore: paused.bytes,
+        bytesAfter: now?.doneBytes ?? paused.bytes,
         online: await online(),
       );
       // Still in front (a pause during the connectivity check drops it).
@@ -1226,6 +1364,9 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   ///    the native ids, with a timeout so the banner can never stick.
   /// 3. For [nativeGroups], also cancels native tasks of those groups the
   ///    app does not track (e.g. flushed in the background, then orphaned).
+  /// 4. If the wait in 2 gave up (a large flush, or the reschedule of killed
+  ///    tasks, still registering), does 2 and 3 again once that has landed:
+  ///    see [_cancelLate].
   Future<void> _cancelNames(
     Iterable<String> names, {
     bool batch = false,
@@ -1266,7 +1407,11 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       _batchBytes = 0;
       _batchOpen = false;
       _batchFailed.clear();
+      _batchGeneration++;
       _setDownloadAllMarker(false); // cancelled or deleted: nothing to resume
+      // What the reschedule still brings back belonged to what was just
+      // cancelled: it must not come back (see _claim, _adoptNativeTasks).
+      if (!_adopted) _droppedLeftoverGroups.addAll(nativeGroups);
     } else if (droppedFromBatch > 0) {
       _batchTotal = (_batchTotal - droppedFromBatch).clamp(0, _batchTotal);
       _batchBytes = (_batchBytes - droppedBytes).clamp(0, _batchBytes);
@@ -1278,11 +1423,17 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     try {
       // Let announced enqueues register first, but never wait on a large
       // flush for long (nor fail on one): the banner must not stick.
-      await _enqueueChain
-          .timeout(const Duration(seconds: 10), onTimeout: () {})
-          .catchError((Object err) {
+      var registered = true;
+      await _registrations
+          .timeout(const Duration(seconds: 10), onTimeout: () {
+        registered = false;
+      }).catchError((Object err) {
         debugPrint('[DOWNLOAD] enqueue chain: $err');
       });
+      if (!registered) {
+        // Whatever of it registers after this pass would download unseen.
+        unawaited(_registrations.then((_) => _cancelLate(ids, nativeGroups)));
+      }
       if (ids.isNotEmpty) {
         await _dl
             .cancelTasksWithIds(ids)
@@ -1310,6 +1461,32 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       _settleBatch();
       notifyListeners();
     }
+  }
+
+  /// Every native registration announced so far: the enqueue chain and the
+  /// reschedule of killed tasks. Never fails.
+  Future<void> get _registrations =>
+      Future.wait([_enqueueChain, _rescheduling]).then<void>((_) {},
+          onError: (Object err) {
+        debugPrint('[DOWNLOAD] registrations: $err');
+      });
+
+  /// The second pass of a cancel whose wait for [_registrations] gave up,
+  /// run once they have landed: cancels the released [ids] again (a cancel
+  /// of a task not registered yet does nothing) and sweeps [groups] (see
+  /// [_cancelUntracked]). A released id is never current again, and the
+  /// sweep spares the current attempt of a tracked name, so a download
+  /// started after the cancel survives.
+  Future<void> _cancelLate(List<String> ids, List<String> groups) async {
+    try {
+      if (ids.isNotEmpty) await _dl.cancelTasksWithIds(ids);
+      for (final group in groups) {
+        await _cancelUntracked(group);
+      }
+    } catch (err) {
+      debugPrint('[DOWNLOAD] late cancel: $err');
+    }
+    notifyListeners();
   }
 
   /// Cancels the native tasks of [group] the app no longer tracks: those of
@@ -1356,8 +1533,10 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       // The adopted rest of an earlier run's download-all: when videos are
       // still missing, a resume offer replaces the summary (which would
       // read as complete), and _syncProgress clears the notification.
-      final interrupted =
-          _downloadAllMarked && !_downloadAllOwned && _reportInterrupted();
+      // Before the adoption is complete, the decision waits for it.
+      final interrupted = _downloadAllMarked &&
+          !_downloadAllOwned &&
+          (!_adopted || _reportInterrupted());
       if (!interrupted) {
         final summary =
             BatchSummary(_batchTotal, _batchFailed.values.toList());
@@ -1372,6 +1551,7 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     // A download-all of this process ran to its end (failures included:
     // the summary offers their retry).
     if (_downloadAllOwned) _setDownloadAllMarker(false);
+    if (_batchTotal > 0) _batchGeneration++;
     _batchOpen = false;
     _batchFailed.clear();
     _batchTotal = 0;

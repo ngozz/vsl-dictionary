@@ -48,6 +48,23 @@ void main() {
     expect(a.currentOf('V'), mine);
   });
 
+  test('wouldAdopt tells a fresh leftover from a known attempt', () {
+    final a = DownloadAttempts(1);
+    expect(a.wouldAdopt('W.mp4#7', 'W'), isTrue);
+    // Once a cancel released W, its own attempt stays stale, but a leftover
+    // the reschedule brings back would be adopted (the service refuses
+    // that after a cancel emptied the group).
+    final x = a.nextId('W');
+    a.track(x, 'W');
+    expect(a.wouldAdopt(x, 'W'), isFalse);
+    expect(a.wouldAdopt('W.mp4#7', 'W'), isFalse); // W has an attempt
+    a.release('W');
+    expect(a.wouldAdopt(x, 'W'), isFalse);
+    expect(a.wouldAdopt('W.mp4#7', 'W'), isTrue);
+    expect(a.claim('W.mp4#7', 'W'), isTrue);
+    expect(a.wouldAdopt('W.mp4#7', 'W'), isFalse); // now current
+  });
+
   test('track replaces and reports the previous attempt', () {
     final a = DownloadAttempts(1);
     final x = a.nextId('W');

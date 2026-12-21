@@ -45,3 +45,7 @@ data/i18n/work/
 data/i18n/validation-*.txt
 data/i18n/inspect-*.txt
 data/i18n/dump-*.txt
+
+# Cloudflare wrangler (media CDN deploys, tools/deploy_media.ps1)
+.wrangler/
+node_modules/

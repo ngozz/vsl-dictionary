@@ -98,14 +98,15 @@ vsl-dictionary/
 │   ├── vsl_data.json     # danh mục từ điển (id, word, type, description…)
 │   ├── i18n/en/          # sidecar tiếng Anh (gloss + định nghĩa)
 │   ├── videos/           # 4.364 video dấu đã encode lại (H.264 mp4, không âm thanh)
-│   └── images/           # 1.840 ảnh minh họa (WebP q80)
+│   └── images/           # 1.890 ảnh minh họa (WebP q80)
 ├── lib/
 │   ├── main.dart         # điểm vào app + theme Material You
 │   ├── models/word.dart  # data model
 │   ├── services/         # tìm kiếm, xử lý media, cài đặt
 │   └── screens/          # home (tìm kiếm/duyệt) + trang từ
 ├── ss/                   # ảnh chụp dùng trong README này (giao diện Việt + Anh)
-├── .github/workflows/    # CI build + release (xem bên dưới)
+├── tools/               # manifest media + deploy CDN (xem Cập nhật media), i18n
+├── .github/workflows/    # CI build + release và checks (xem bên dưới)
 └── icon.png              # nguồn icon launcher
 ```
 
@@ -133,7 +134,7 @@ flutter build ios --no-codesign --flavor full  # iOS kèm video
 |---|---|
 | Commit có **tin nhắn chứa `[build]`** | Build **cả hai biến thể**: Android APK + iOS IPA chưa ký + Web |
 | **Thủ công** (`workflow_dispatch`) | Như trên, bất cứ lúc nào |
-| Push khác, hoặc pull request | Chỉ chạy **Checks** (`checks.yml`): analyze + test, không build hay release |
+| Push khác lên `main`, hoặc pull request | Chỉ chạy **Checks** (`checks.yml`): analyze + test, không build hay release |
 
 Mỗi lần build thành công **tạo một GitHub Release** (tag `build-<N>`,
 tên `VSL Dictionary <phiên bản> (<N>)`) chứa **cả hai biến
@@ -209,6 +210,25 @@ chưa ký (kèm mọi thứ); SideStore/AltStore ký khi cài.
    khi gửi (xem [PUBLISHING.md](PUBLISHING.md)).
 3. Build iOS không cần setup thêm (không có cấu hình ký = IPA chưa ký trên
    macOS runner).
+
+## Cập nhật media (CDN)
+
+Video dấu được phục vụ từ một host Cloudflare Workers
+static assets, <https://vsl-dictionary-media.ngozz.workers.dev> (`CdnConfig.baseUrl` trong `lib/config.dart`), là bản
+sao của `data/`. Sau khi thêm, xoá hoặc encode lại media:
+
+1. Đặt file vào `data/videos/`. Video là MP4 H.264 có `+faststart`.
+2. Chạy `.\tools\deploy_media.ps1` (PowerShell). Script tạo lại
+   `data/json/videos.json` (kích thước + SHA-256), rồi tải `data/` lên bằng
+   `npx wrangler deploy`; chỉ những file thay đổi mới được tải lên. Cài đặt
+   một lần: Node.js và `npx wrangler login`.
+3. Commit `data/` (gồm cả `data/json/videos.json`) để bản build sau dùng
+   cùng manifest.
+
+Media thay đổi không cần phát hành lại ứng dụng: ứng dụng đã cài sẽ tải
+manifest mới khi mở, đề xuất cập nhật các video đã đổi và kiểm tra mọi file
+tải về theo manifest đó. Giới hạn gói Free: 25 MiB mỗi file và 20.000 file
+mỗi lần deploy.
 
 ## Ghi công dữ liệu
 

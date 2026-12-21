@@ -100,14 +100,15 @@ vsl-dictionary/
 │   ├── vsl_data.json     # dictionary index (id, word, type, description…)
 │   ├── i18n/en/          # English sidecar (glosses + definitions)
 │   ├── videos/           # 4,364 re-encoded sign videos (H.264 mp4, no audio)
-│   └── images/           # 1,840 illustrations (WebP q80)
+│   └── images/           # 1,890 illustrations (WebP q80)
 ├── lib/
 │   ├── main.dart         # app entry + Material You themes
 │   ├── models/word.dart  # data model
 │   ├── services/         # dictionary search, media resolution, settings
 │   └── screens/          # home (search/browse) + word detail
 ├── ss/                   # screenshots used in this README (English + Vietnamese UI)
-├── .github/workflows/    # build + release CI (see below)
+├── tools/               # media manifest + CDN deploy (see Updating media), i18n
+├── .github/workflows/    # build + release CI and checks (see below)
 └── icon.png              # launcher icon source
 ```
 
@@ -135,7 +136,7 @@ flutter build ios --no-codesign --flavor full  # iOS with bundled videos
 |---|---|
 | Push commit whose **message contains `[build]`** | Builds **both variants**: Android APK + unsigned iOS IPA + Web |
 | **Manual** (`workflow_dispatch`) | Same, any time |
-| Any other push, or a pull request | Only **Checks** (`checks.yml`): analyze + test, no build or release |
+| Any other push to `main`, or a pull request | Only **Checks** (`checks.yml`): analyze + test, no build or release |
 
 Each successful build **creates a GitHub Release**, tagged
 `build-<N>` and named `VSL Dictionary <version> (<N>)`, containing
@@ -216,6 +217,25 @@ during installation.
    matters before submitting there (see [PUBLISHING.md](PUBLISHING.md)).
 3. iOS builds need no extra setup (no signing config = unsigned IPA on a
    macOS runner).
+
+## Updating media (CDN)
+
+The sign videos are served from a Cloudflare Workers static-assets host,
+<https://vsl-dictionary-media.ngozz.workers.dev> (`CdnConfig.baseUrl` in `lib/config.dart`), which mirrors
+`data/`. After adding, removing or re-encoding media:
+
+1. Put the files in `data/videos/`. Videos are H.264 MP4 with `+faststart`.
+2. Run `.\tools\deploy_media.ps1` (PowerShell). It regenerates
+   `data/json/videos.json` (sizes + SHA-256), then uploads `data/` with
+   `npx wrangler deploy`; only changed files are uploaded. One-time setup:
+   Node.js and `npx wrangler login`.
+3. Commit `data/` (including `data/json/videos.json`), so the next build
+   ships the same manifest.
+
+No app release is needed for changed media: installed apps fetch the new
+manifest at startup, offer the changed videos as an update, and verify every
+download against it. Free plan limits: 25 MiB per file and 20,000 files per
+deploy.
 
 ## Data attribution
 
