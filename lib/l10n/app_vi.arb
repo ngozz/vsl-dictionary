@@ -41,9 +41,9 @@
       "error": { "type": "String" }
     }
   },
-  "cdnUnavailable": "Hiện không thể tải video về máy. Trên iOS, video sẽ không phát được.",
+  "cdnUnavailable": "Hiện không thể tải video về máy.",
   "@cdnUnavailable": {
-    "description": "Snackbar when the downloader could not start (lite flavor): downloads are off; Android still streams, iOS cannot play (it downloads before playing)."
+    "description": "Snackbar when the downloader could not start (lite flavor): \"download all\" and updates are off; words still play."
   },
   "searchFavoritesHint": "Tìm trong yêu thích…",
   "@searchFavoritesHint": {
@@ -125,7 +125,10 @@
   },
 
   "allDownloaded": "Toàn bộ nội dung đã được tải về máy.",
-  "downloadOnWifi": "Sẽ tải khi có Wi-Fi (mở lại màn hình này).",
+  "nothingDownloaded": "Chưa bắt đầu tải.",
+  "@nothingDownloaded": {
+    "description": "Snackbar after the user declined to download on mobile data."
+  },
   "downloadStarted": "Đã bắt đầu tải {count} video…",
   "@downloadStarted": {
     "placeholders": {
@@ -259,6 +262,14 @@
   "exitFullscreen": "Thu nhỏ",
   "fullscreen": "Toàn màn hình",
   "slowMotion": "Phát chậm",
+  "videoError": "Không tải được video. Hãy kiểm tra kết nối mạng rồi thử lại.",
+  "@videoError": {
+    "description": "Word screen: the video exists but could not be loaded or played; shown with a Retry button."
+  },
+  "videoMissing": "Từ này chưa có video",
+  "@videoMissing": {
+    "description": "Word screen: there is no video for this word."
+  },
   "variantMain": "Chính",
   "variantNorth": "Miền Bắc",
   "variantCentral": "Miền Trung",
@@ -278,9 +289,18 @@
   },
   "regionStepSubtitle": "Video sẽ ưu tiên ký hiệu của vùng này. Bạn có thể đổi lại trong Cài đặt.",
   "introWelcomeTitle": "Chào mừng đến với VSL Dictionary",
-  "introWelcomeBody": "Từ điển Ký hiệu Việt Nam — tra cứu nhanh hơn 4.300 từ ký hiệu, phân theo vùng miền (Bắc / Trung / Nam).",
+  "introWelcomeBody": "Từ điển Ký hiệu Việt Nam — tra cứu nhanh hơn 4300 từ ký hiệu, phân theo vùng miền (Bắc / Trung / Nam).",
   "introOfflineTitle": "Dùng offline hoàn toàn",
   "introOfflineBody": "Vào Cài đặt → “Tải toàn bộ từ điển” (~513 MB) để tải mọi video về máy. Sau đó tắt “Kiểm tra cập nhật khi mở ứng dụng” — khi đó app không cần mạng nữa.",
+  "introOfflineBodyFull": "Mọi video đã có sẵn trong ứng dụng — không cần tải thêm, không cần mạng.",
+  "@introOfflineBodyFull": {
+    "description": "Onboarding, full flavor (all videos bundled): replaces introOfflineBody."
+  },
+  "introWebTitle": "Xem video trực tuyến",
+  "@introWebTitle": {
+    "description": "Onboarding on the web: replaces introOfflineTitle."
+  },
+  "introWebBody": "Bản web phát video trực tuyến nên cần có mạng. Để tra cứu khi không có mạng, hãy cài ứng dụng Android hoặc iOS.",
   "introSourceTitle": "Nguồn dữ liệu",
   "introSourceBody": "Dữ liệu từ dự án “NgonTay” — bản số hóa của Từ điển Ký hiệu Việt Nam (qipedc.moet.gov.vn, Trung tâm Ký hiệu Việt Nam / Bộ Giáo dục và Đào tạo). Ứng dụng dùng làm cá nhân, không phải tác phẩm gốc. Chúc học tốt!",
 

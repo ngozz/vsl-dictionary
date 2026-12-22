@@ -19,13 +19,18 @@ import '../models/word.dart';
 ///   2. gloss starts with the query         (dogsled for "dog")
 ///   3. query at a word start in the gloss  (hot dog for "dog")
 ///   7. substring inside a gloss word       ("psychology" for "cho")
+/// and last, in either language:
+///   8. equal but for the spaces            (Cam-pu-chia for "campuchia")
 /// so exact and prefix matches in either language rank above substrings.
+///
+/// Punctuation separates words like a space does, in the entries and in the
+/// query: "cam pu chia" finds Cam-pu-chia, "mot trieu" 1 000 000 (một triệu).
 class SearchResult {
   final Word word;
   final int rank;
 
-  /// Match position in the matched string (normalized-form offsets): the
-  /// Vietnamese word, or the English gloss when [onEnglish] is set.
+  /// Match position in the matched string: the Vietnamese word, or the
+  /// English gloss when [onEnglish] is set.
   final int matchStart;
   final int matchLength;
 
@@ -40,7 +45,7 @@ class SearchResult {
 class DictionaryService {
   List<Word> _words = const [];
   bool _loaded = false;
-  late List<String> _lower; // lowercase, single-spaced, accents kept
+  late List<String> _lower; // normalized (see [_normalize]), accents kept
   late List<String> _folded; // same, ASCII-folded (same length)
   late List<List<String>> _syls; // folded syllables per entry
   late List<String> _enFolded; // folded English gloss ('' when missing)
@@ -52,6 +57,10 @@ class DictionaryService {
   // Tier 6 (mid-syllable substring) only for queries this long, so
   // one-letter queries don't flood the list.
   static const _minSubstringLen = 3;
+
+  // Tier 8 (spaces ignored) only for queries this long: short ones would
+  // join unrelated syllables ("anh" for "an hưởng").
+  static const _minCompactLen = 5;
 
   int get count => _words.length;
 
@@ -110,14 +119,17 @@ class DictionaryService {
   void _buildIndex() {
     // Lowercase BEFORE folding: _diacriticMap only has lowercase keys.
     _lower = [for (final w in _words) _normalize(w.word)];
-    // foldAscii is 1:1 in length, so folded offsets == raw offsets.
+    // foldAscii is 1:1 in length, so folded offsets == _lower offsets.
     _folded = [for (final l in _lower) foldAscii(l)];
     _syls = [for (final f in _folded) f.split(' ')];
-    // Same normalization for the English glosses (also 1:1, so English
-    // highlight offsets line up with the raw gloss).
+    // Same normalization for the English glosses.
     _enFolded = [for (final w in _words) foldAscii(_normalize(w.wordEn))];
     _enSyls = [for (final f in _enFolded) f.isEmpty ? 0 : f.split(' ').length];
-    final keys = [for (final l in _lower) _collationKey(l)];
+    // The browse order does see punctuation.
+    final keys = [
+      for (final w in _words)
+        _collationKey(w.word.toLowerCase().trim().replaceAll(_ws, ' ')),
+    ];
     final order = List<int>.generate(_words.length, (i) => i)
       ..sort((a, b) => keys[a].compareTo(keys[b]));
     _alpha = List<int>.filled(_words.length, 0);
@@ -165,7 +177,8 @@ class DictionaryService {
     if (qLower.isEmpty) return const [];
     final q = foldAscii(qLower);
     final qs = q.split(' ');
-    final lastComplete = query.endsWith(' ');
+    final lastComplete = _endsInSeparator.hasMatch(query);
+    final compact = qs.join();
     final accented = qLower != q; // user typed a diacritic
     final queryHasTone = _stripTone(qLower) != qLower;
 
@@ -176,64 +189,67 @@ class DictionaryService {
       // Vietnamese match (the original matcher). Pure-English mode skips it
       // except for entries without an English gloss, so nothing becomes
       // unfindable just because it is untranslated.
-      (int, int)? vn; // (tier, matchStart)
+      (int, int, int)? vn; // (tier, start, length) in the normalized string
       var miss = 0;
       final useVn =
           searchVietnamese || (searchEnglish && _enFolded[i].isEmpty);
       if (useVn) {
         final f = _folded[i];
-        final pos = f.indexOf(q); // every tier implies a substring hit
+        final pos = f.indexOf(q); // every tier but 8 implies a substring hit
         if (pos >= 0) {
           final h = _score(f, _syls[i], pos, q, qs, lastComplete);
-          if (h != null) {
-            // Accent preference: exact-accent matches rank above folded
-            // ones, but only when the user actually typed a diacritic.
-            if (accented) {
-              final slice = _lower[i].substring(h.$2, h.$2 + q.length);
-              final same = queryHasTone
-                  ? slice == qLower
-                  : _stripTone(slice) == qLower;
-              if (!same) miss = 1;
-            }
-            vn = h;
+          if (h != null) vn = (h.$1, h.$2, q.length);
+        }
+        vn ??= _compactMatch(f, compact, lastComplete || qs.length > 1);
+        // Accent preference: exact-accent matches rank above folded ones, but
+        // only when the user actually typed a diacritic.
+        if (vn != null && accented) {
+          var slice = _lower[i].substring(vn.$2, vn.$2 + vn.$3);
+          var typed = qLower;
+          if (vn.$1 == 8) {
+            slice = slice.replaceAll(' ', '');
+            typed = typed.replaceAll(' ', '');
           }
+          final same =
+              queryHasTone ? slice == typed : _stripTone(slice) == typed;
+          if (!same) miss = 1;
         }
       }
 
       // English match (requested by the English and Mixed interfaces).
-      (int, int)? en;
+      (int, int, int)? en;
       if (searchEnglish) {
         final ef = _enFolded[i];
         if (ef.isNotEmpty) {
-          final epos = ef.indexOf(q);
-          if (epos >= 0) {
-            final tier = _enTier(ef, q, epos, lastComplete);
-            if (tier != 0) en = (tier, epos);
-          }
+          final h = _enScore(ef, q, lastComplete);
+          en = h != null
+              ? (h.$1, h.$2, q.length)
+              : _compactMatch(ef, compact, lastComplete || qs.length > 1);
         }
       }
 
       // Merge: best tier wins; on a tie the English gloss wins. A query with
       // diacritics is Vietnamese by intent: an English hit then counts as an
       // accent miss, so it never outranks an accent-exact Vietnamese one.
-      int tier, start, syllables;
+      int tier, start, length, syllables;
       bool onEnglish;
       if (vn == null && en == null) continue;
       final enMiss = accented ? 1 : 0;
       if (vn == null ||
           (en != null &&
               (enMiss < miss || (enMiss == miss && en.$1 <= vn.$1)))) {
-        (tier, start) = en!;
+        (tier, start, length) = en!;
         syllables = _enSyls[i];
         onEnglish = true;
       } else {
-        (tier, start) = vn;
+        (tier, start, length) = vn;
         syllables = _syls[i].length;
         onEnglish = false;
       }
 
       hits.add(_Scored(
-          i, tier, start, onEnglish ? enMiss : miss, syllables, onEnglish));
+          i, tier, start, length, onEnglish ? enMiss : miss, syllables,
+          onEnglish));
     }
 
     hits.sort((a, b) {
@@ -246,12 +262,67 @@ class DictionaryService {
     });
 
     final n = (limit != null && limit < hits.length) ? limit : hits.length;
-    return [
-      for (var k = 0; k < n; k++)
-        SearchResult(_words[hits[k].index], hits[k].tier, hits[k].start,
-            q.length,
-            onEnglish: hits[k].onEnglish)
-    ];
+    return [for (final h in hits.take(n)) _resultOf(h)];
+  }
+
+  /// [h] with its match as offsets into the string as displayed.
+  SearchResult _resultOf(_Scored h) {
+    final word = _words[h.index];
+    final (raw, normalized) = h.onEnglish
+        ? (word.wordEn, _enFolded[h.index])
+        : (word.word, _folded[h.index]);
+    final (start, end) = raw.length == normalized.length
+        ? (h.start, h.start + h.length) // nothing trimmed or collapsed
+        : rawRange(raw, h.start, h.length);
+    return SearchResult(word, h.tier, start, end - start,
+        onEnglish: h.onEnglish);
+  }
+
+  /// The (start, end) in [raw] of a range in its normalized form, which must
+  /// start and end on a letter or digit.
+  @visibleForTesting
+  static (int, int) rawRange(String raw, int start, int length) {
+    var at = -1; // index in the normalized form
+    var gap = false;
+    var from = 0;
+    for (var i = 0; i < raw.length; i++) {
+      if (_separators.hasMatch(raw[i])) {
+        gap = at >= 0; // leading ones are trimmed
+        continue;
+      }
+      if (gap) at++; // a run of separators is one space
+      gap = false;
+      at++;
+      if (at == start) from = i;
+      if (at == start + length - 1) return (from, i + 1);
+    }
+    return (from, raw.length);
+  }
+
+  /// Tier 8: [folded] matches [compact] (a query without its spaces) from the
+  /// start of a word when its own spaces are skipped. [wholeWords]: the match
+  /// must also end with a word, not just reach into one.
+  static (int, int, int)? _compactMatch(
+      String folded, String compact, bool wholeWords) {
+    if (compact.length < _minCompactLen) return null;
+    for (var s = 0; s >= 0 && s < folded.length;) {
+      var i = s, k = 0;
+      while (i < folded.length && k < compact.length) {
+        final c = folded.codeUnitAt(i);
+        if (c != 0x20) {
+          if (c != compact.codeUnitAt(k)) break;
+          k++;
+        }
+        i++;
+      }
+      if (k == compact.length &&
+          (!wholeWords || i == folded.length || folded[i] == ' ')) {
+        return (8, s, i - s);
+      }
+      final space = folded.indexOf(' ', s);
+      s = space < 0 ? -1 : space + 1;
+    }
+    return null;
   }
 
   /// Returns (tier, matchStart) or null. All query syllables but the last
@@ -289,15 +360,17 @@ class DictionaryService {
     return null;
   }
 
-  /// English gloss tier for a match at [pos]: 1 exact, 2 starts with the
-  /// query, 3 query at a word start, 7 substring (below every Vietnamese
-  /// tier), 0 no match.
-  static int _enTier(String folded, String q, int pos, bool lastComplete) {
-    if (folded.length == q.length) return 1; // contains + same length
-    if (pos == 0) return 2;
-    if (folded[pos - 1] == ' ') return 3;
-    if (!lastComplete && q.length >= _minSubstringLen) return 7;
-    return 0;
+  /// English gloss (tier, start) or null: 1 exact, 2 starts with the query,
+  /// 3 query at a word start, 7 substring (below every Vietnamese tier).
+  static (int, int)? _enScore(String folded, String q, bool lastComplete) {
+    final first = folded.indexOf(q);
+    if (first < 0) return null;
+    if (folded.length == q.length) return (1, 0); // contains + same length
+    if (first == 0) return (2, 0);
+    final word = folded.indexOf(' $q');
+    if (word >= 0) return (3, word + 1);
+    if (!lastComplete && q.length >= _minSubstringLen) return (7, first);
+    return null;
   }
 
   /// All words of a category (All / category browse): Vietnamese collation
@@ -329,7 +402,14 @@ class DictionaryService {
 
   static final _ws = RegExp(r'\s+');
 
-  String _normalize(String s) => s.toLowerCase().trim().replaceAll(_ws, ' ');
+  /// Anything but letters, digits and combining marks.
+  static final _separators = RegExp(r'[^\p{L}\p{N}\p{M}]+', unicode: true);
+  static final _endsInSeparator =
+      RegExp(r'[^\p{L}\p{N}\p{M}]$', unicode: true);
+
+  /// Lowercase words separated by single spaces, without punctuation.
+  static String _normalize(String s) =>
+      s.toLowerCase().replaceAll(_separators, ' ').trim();
 
   /// Public ASCII fold (used for the alphabet grouping headers too).
   static String foldAscii(String s) => s
@@ -471,12 +551,13 @@ class DictionaryService {
 class _Scored {
   final int index; // index into _words/_folded
   final int tier;
-  final int start;
+  final int start; // start and length in the normalized string
+  final int length;
   final int accentMiss;
   final int syllables;
   final bool onEnglish; // match landed on the English gloss
 
-  _Scored(this.index, this.tier, this.start, this.accentMiss, this.syllables,
-      this.onEnglish);
+  _Scored(this.index, this.tier, this.start, this.length, this.accentMiss,
+      this.syllables, this.onEnglish);
 }
 

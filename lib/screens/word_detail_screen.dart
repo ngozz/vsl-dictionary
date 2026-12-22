@@ -26,7 +26,10 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   VideoVariant? _currentVariant;
   Future<void>? _initializeFuture;
   bool _disposed = false;
-  bool _failed = false; // no playable source → show the empty state
+  bool _failed = false; // could not load or play → error with a Retry
+
+  /// Android: how long to wait for a video's download before streaming it.
+  static const _streamAfter = Duration(seconds: 3);
 
   /// A variant switch is loading behind the video that keeps playing: only
   /// a small corner indicator shows, the swap happens once it is ready.
@@ -85,14 +88,15 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
       // Media manifest (file names only) is loaded lazily, on first word
       // opened. The download service may still be starting (home does not
       // wait for it): the lite variant list comes from its catalog
-      // (canStream / hasVideo), and playback from its verified copies.
-      await Future.wait([App.media.load(), App.downloads.initialize()]);
+      // (canStream / hasVideo), and playback from its verified copies. Its
+      // download queue, which can take much longer to start, is not needed.
+      await Future.wait([App.media.load(), App.downloads.ready]);
       if (_disposed) return;
       _resolved = true; // the next setState (select or fail) shows it
       final v = App.media.bestVariant(
           _word.id, App.settings.defaultRegion.variant);
       if (v == null) {
-        _markFailed(); // no playable variant: empty state, not a spinner
+        _markFailed(); // no video at all: empty state, not a spinner
         return;
       }
       _selectVariant(v);
@@ -102,9 +106,9 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
     }
   }
 
-  /// No playable source: release the controllers and show the empty state
-  /// instead of an eternal spinner. Only called for the current load, so
-  /// nothing alive is worth keeping.
+  /// Nothing to play: release the controllers and show the error (or, for a
+  /// word without videos, the empty state) instead of a spinner. Only called
+  /// for the current load, so nothing alive is worth keeping.
   void _markFailed() {
     _controller = null;
     _initializeFuture = null;
@@ -116,7 +120,19 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
     }
   }
 
-  void _selectVariant(VideoVariant v) {
+  void _retry() {
+    final v = _currentVariant;
+    if (v != null) {
+      _selectVariant(v);
+    } else {
+      setState(() => _failed = false);
+      _init();
+    }
+  }
+
+  /// Loads and plays [v]. Android and iOS fetch the whole (tiny) video first
+  /// and play the local file (see [_downloadThenPlay]); [stream] skips that.
+  void _selectVariant(VideoVariant v, {bool stream = false}) {
     if (_disposed) return;
     final gen = ++_loadGen; // every earlier load is stale from here on
     final asset = App.media.videoAsset(_word.id, v);
@@ -147,10 +163,8 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
             App.downloads.fileFor(App.media.videoName(_word.id, v)),
             videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
       case MediaSource.network:
-        if (!kIsWeb && Platform.isIOS) {
-          // AVPlayer cannot play 200-only CDN streams: fetch the whole
-          // (tiny) video first, then play the local file. The previous
-          // variant keeps playing while the download runs.
+        if (!kIsWeb && !stream && (Platform.isAndroid || Platform.isIOS)) {
+          // The previous variant keeps playing while the download runs.
           final download = _downloadThenPlay(v, gen);
           if (!keep) {
             // Nothing worth keeping on screen: the spinner waits for the
@@ -164,11 +178,6 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
             Uri.parse(
                 '${CdnConfig.baseUrl}/videos/${App.media.videoName(_word.id, v)}.mp4'),
             videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
-        // Android: keep a silent offline copy of watched words.
-        if (!kIsWeb && Platform.isAndroid) {
-          unawaited(App.downloads
-              .ensureDownloaded(App.media.videoName(_word.id, v)));
-        }
       default: // bundled asset (full flavor)
         controller = VideoPlayerController.asset(asset!,
             videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
@@ -233,8 +242,8 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
       if (_disposed) return; // State.dispose already released everything
       // A stale load only cleans up after itself.
       if (gen != _loadGen) return _dropStale(controller);
-      // Drop the failed controller so the surface shows the empty state
-      // instead of an eternal spinner, and release its platform resources.
+      // Drop the failed controller so the surface shows the error instead
+      // of an eternal spinner, and release its platform resources.
       _markFailed();
     });
     // The surface's FutureBuilder follows the first load; a kept video
@@ -242,24 +251,30 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
     if (!keep) _initializeFuture = init;
   }
 
-  /// iOS path: fetch the whole (tiny) video, then play the local file. On a
-  /// first load the surface shows its spinner while this runs (controller
-  /// stays null); on a switch the previous variant keeps playing.
+  /// Android and iOS: fetch the whole (tiny) video, then play the local file.
+  /// AVPlayer can't play the CDN's streams (it answers range requests with
+  /// 200), and ExoPlayer requests a streamed video again for every loop.
+  /// Android still streams when the fetch fails or is slow; a slow one goes
+  /// on, for the next time.
+  ///
+  /// On a first load the surface shows its spinner while this runs (the
+  /// controller stays null); on a switch the previous variant keeps playing.
   Future<void> _downloadThenPlay(VideoVariant v, int gen) async {
-    final ok = await App.downloads
-        .ensureDownloaded(App.media.videoName(_word.id, v));
+    var fetch =
+        App.downloads.ensureDownloaded(App.media.videoName(_word.id, v));
+    final canStream = Platform.isAndroid;
+    if (canStream) fetch = fetch.timeout(_streamAfter, onTimeout: () => false);
+    await fetch;
     // Stale: another variant was picked meanwhile and owns the screen; this
     // path holds no controller of its own.
     if (_disposed || gen != _loadGen) return;
-    if (!ok ||
-        !mounted ||
-        App.media.videoSource(_word.id, v) != MediaSource.localFile) {
-      // Show the empty state instead of an eternal spinner; the previous
-      // variant's controller is kept alive by this path, so release it.
+    if (App.media.videoSource(_word.id, v) == MediaSource.localFile) {
+      _selectVariant(v);
+    } else if (canStream) {
+      _selectVariant(v, stream: true);
+    } else {
       _markFailed();
-      return;
     }
-    _selectVariant(v); // now resolves to the downloaded local file
   }
 
   Future<void> _toggleSlow() async {
@@ -408,14 +423,15 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
     if (variants.isEmpty && !_resolved) {
       inner = const Center(child: CircularProgressIndicator());
     } else if (variants.isEmpty) {
-      inner = Icon(Icons.videocam_off_outlined,
-          size: 48, color: Theme.of(context).colorScheme.outline);
+      inner = _VideoMessage(
+          icon: Icons.videocam_off_outlined, text: context.l10n.videoMissing);
     } else {
       inner = VideoSurface(
         key: _surfaceKey,
         controller: _controller,
         initializeFuture: _initializeFuture,
         failed: _failed,
+        onRetry: _retry,
         onSlow: _toggleSlow,
         onFullscreen: _enterFullscreen,
       );
@@ -463,7 +479,11 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
             ),
         ],
         selected: {_currentVariant ?? variants.first},
-        onSelectionChanged: (sel) => _selectVariant(sel.first),
+        // After a failure, tapping the selected region (which then empties
+        // the selection) tries again.
+        emptySelectionAllowed: _failed,
+        onSelectionChanged: (sel) =>
+            sel.isEmpty ? _retry() : _selectVariant(sel.first),
         showSelectedIcon: false,
       ),
     );
@@ -516,6 +536,46 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
 
   Widget _buildImages(List<String> images) =>
       _ImageCarousel(key: ValueKey(_word.id), images: images);
+}
+
+/// Icon and text in place of the video, with a Retry button when there is
+/// something to retry.
+class _VideoMessage extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final VoidCallback? onRetry;
+  const _VideoMessage({required this.icon, required this.text, this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 40, color: theme.colorScheme.outline),
+            const SizedBox(height: 8),
+            Text(
+              text,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+            if (onRetry != null) ...[
+              const SizedBox(height: 4),
+              TextButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: Text(context.l10n.retry),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Small spinner in a dark disc, readable on any video frame.
@@ -663,6 +723,7 @@ class VideoSurface extends StatelessWidget {
   final VideoPlayerController? controller;
   final Future<void>? initializeFuture;
   final bool failed;
+  final VoidCallback onRetry;
   final VoidCallback onSlow;
   final VoidCallback onFullscreen;
 
@@ -671,6 +732,7 @@ class VideoSurface extends StatelessWidget {
     required this.controller,
     required this.initializeFuture,
     required this.failed,
+    required this.onRetry,
     required this.onSlow,
     required this.onFullscreen,
   });
@@ -681,10 +743,10 @@ class VideoSurface extends StatelessWidget {
       future: initializeFuture,
       builder: (context, snap) {
         if (failed) {
-          return Center(
-            child: Icon(Icons.videocam_off_outlined,
-                size: 48, color: Theme.of(context).colorScheme.outline),
-          );
+          return _VideoMessage(
+              icon: Icons.error_outline,
+              text: context.l10n.videoError,
+              onRetry: onRetry);
         }
         final ready = controller?.value.isInitialized == true;
         if (!ready) return const Center(child: CircularProgressIndicator());

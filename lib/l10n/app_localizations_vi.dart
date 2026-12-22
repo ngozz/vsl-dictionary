@@ -41,8 +41,7 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
-  String get cdnUnavailable =>
-      'Hiện không thể tải video về máy. Trên iOS, video sẽ không phát được.';
+  String get cdnUnavailable => 'Hiện không thể tải video về máy.';
 
   @override
   String get searchFavoritesHint => 'Tìm trong yêu thích…';
@@ -142,7 +141,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get allDownloaded => 'Toàn bộ nội dung đã được tải về máy.';
 
   @override
-  String get downloadOnWifi => 'Sẽ tải khi có Wi-Fi (mở lại màn hình này).';
+  String get nothingDownloaded => 'Chưa bắt đầu tải.';
 
   @override
   String downloadStarted(int count) {
@@ -290,6 +289,13 @@ class AppLocalizationsVi extends AppLocalizations {
   String get slowMotion => 'Phát chậm';
 
   @override
+  String get videoError =>
+      'Không tải được video. Hãy kiểm tra kết nối mạng rồi thử lại.';
+
+  @override
+  String get videoMissing => 'Từ này chưa có video';
+
+  @override
   String get variantMain => 'Chính';
 
   @override
@@ -329,7 +335,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get introWelcomeBody =>
-      'Từ điển Ký hiệu Việt Nam — tra cứu nhanh hơn 4.300 từ ký hiệu, phân theo vùng miền (Bắc / Trung / Nam).';
+      'Từ điển Ký hiệu Việt Nam — tra cứu nhanh hơn 4300 từ ký hiệu, phân theo vùng miền (Bắc / Trung / Nam).';
 
   @override
   String get introOfflineTitle => 'Dùng offline hoàn toàn';
@@ -337,6 +343,17 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get introOfflineBody =>
       'Vào Cài đặt → “Tải toàn bộ từ điển” (~513 MB) để tải mọi video về máy. Sau đó tắt “Kiểm tra cập nhật khi mở ứng dụng” — khi đó app không cần mạng nữa.';
+
+  @override
+  String get introOfflineBodyFull =>
+      'Mọi video đã có sẵn trong ứng dụng — không cần tải thêm, không cần mạng.';
+
+  @override
+  String get introWebTitle => 'Xem video trực tuyến';
+
+  @override
+  String get introWebBody =>
+      'Bản web phát video trực tuyến nên cần có mạng. Để tra cứu khi không có mạng, hãy cài ứng dụng Android hoặc iOS.';
 
   @override
   String get introSourceTitle => 'Nguồn dữ liệu';

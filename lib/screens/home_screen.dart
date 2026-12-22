@@ -13,6 +13,7 @@ import '../config.dart' show CdnConfig;
 import '../services/app_version.dart';
 import '../services/dictionary_service.dart';
 import '../services/download_service.dart' show BatchSummary, VideoEntry;
+import '../services/format_bytes.dart';
 import '../services/settings_service.dart' show AppLanguage, ThemeChoice;
 import '../widgets/download_banner.dart';
 import '../widgets/download_dialogs.dart';
@@ -128,7 +129,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // Auto-*check* at startup (cheap manifest fetch); applying is manual.
     // Runs even with nothing downloaded: the fetched manifest also becomes
     // the verification catalog, so re-encoded CDN files can still be
-    // downloaded (iOS must download before playing).
+    // downloaded (mobile fetches a video before playing it).
     if (App.downloads.active && App.settings.checkUpdates) {
       unawaited(_startupUpdateCheck());
     }
@@ -145,6 +146,7 @@ class _HomeScreenState extends State<HomeScreen> {
       messenger.showSnackBar(SnackBar(
         content: Text(l.downloadAllInterrupted(summary.interruptedLeft)),
         duration: const Duration(seconds: 15),
+        persist: false, // with an action, the default is to never time out
         action: SnackBarAction(
           label: l.resume,
           onPressed: () => _downloadAll(confirm: false),
@@ -160,6 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
     messenger.showSnackBar(SnackBar(
       content: Text(l.batchFailed(summary.failed.length, summary.total)),
       duration: const Duration(seconds: 10),
+      persist: false,
       action: SnackBarAction(
         label: l.retry,
         onPressed: () => _retryFailed(summary.failed),
@@ -181,9 +184,14 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _retryFailed(List<VideoEntry> failed) async {
     final dl = App.downloads;
     final bytes = failed.fold(0, (a, e) => a + e.size);
-    if (!await DownloadDialogs.ensureNetworkOk(context, dl, bytes)) return;
+    if (!await DownloadDialogs.ensureNetworkOk(context, dl, bytes)) {
+      if (mounted) _snack(context.l10n.nothingDownloaded);
+      return;
+    }
     if (!mounted) return;
-    _snack(context.l10n.downloadStarted(dl.enqueueAll(failed, continued: true)));
+    // replace: a failed content update still has its old copy.
+    _snack(context.l10n.downloadStarted(
+        dl.enqueueAll(failed, replace: true, continued: true)));
   }
 
   Future<void> _startupUpdateCheck() async {
@@ -216,7 +224,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (!mounted) return;
     if (!await DownloadDialogs.ensureNetworkOk(context, dl, bytes)) {
-      if (mounted) _snack(context.l10n.downloadOnWifi);
+      if (mounted) _snack(context.l10n.nothingDownloaded);
       return;
     }
     if (!mounted) return;
@@ -468,6 +476,9 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     return ListView.builder(
+      // A new query (or tab) starts at the top, with its best matches.
+      key: ValueKey(
+          'search.${_tab.name}.$_favoritesOnly.${_searchController.text}'),
       itemExtent: 64,
       itemCount: results.length,
       itemBuilder: (_, i) =>
@@ -488,6 +499,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     return ListView.builder(
+      key: ValueKey('favorites.${_tab.name}'),
       itemExtent: 64,
       itemCount: favs.length,
       itemBuilder: (_, i) => _WordTile(
@@ -650,7 +662,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           l.downloadedSummary(
                             dl.downloadedCount,
                             dl.catalogCount,
-                            _fmtMB(dl.downloadedBytes),
+                            formatBytes(dl.downloadedBytes),
                           ),
                           style: muted,
                         ),
@@ -753,13 +765,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-String _fmtMB(int b) {
-  if (b <= 0) return '0 MB';
-  final mb = b / 1048576;
-  if (mb >= 1024) return '${(mb / 1024).toStringAsFixed(1)} GB';
-  return '${mb.round()} MB';
-}
-
 class _CategoryTabs extends StatelessWidget {
   final HomeTab selected;
   final ValueChanged<HomeTab> onSelected;
@@ -835,7 +840,8 @@ class _GroupedBrowseList extends StatefulWidget {
   State<_GroupedBrowseList> createState() => _GroupedBrowseListState();
 }
 
-typedef _Row = (SearchResult?, String?); // word-row | header-row
+/// Section letter (null when not grouped) and its words.
+typedef _Section = (String?, List<Word>);
 
 class _GroupedBrowseListState extends State<_GroupedBrowseList> {
   // Must match the real rendered heights (check in Flutter Inspector).
@@ -843,8 +849,7 @@ class _GroupedBrowseListState extends State<_GroupedBrowseList> {
   static const double _headerExtent = 48;
 
   final ScrollController _scroll = ScrollController();
-  List<_Row> _rows = const [];
-  List<String> _railLetters = const [];
+  List<_Section> _sections = const [];
   List<double> _sectionOffsets =
       const []; // scroll offset where each section starts
 
@@ -882,35 +887,29 @@ class _GroupedBrowseListState extends State<_GroupedBrowseList> {
         ? BrowseSections.numericOrder(widget.words)
         : widget.words;
 
-    final rows = <_Row>[];
-    final headerIndex = <int>[];
-    final railLetters = <String>[];
-    var current = '';
-    for (final w in words) {
-      if (widget.group) {
+    final sections = <_Section>[];
+    if (!widget.group) {
+      if (words.isNotEmpty) sections.add((null, words));
+    } else {
+      for (final w in words) {
         // A–Z (plus Đ in Vietnamese, right after D) — see sectionOf.
         final s = BrowseSections.sectionOf(w, english: _english);
-        if (s != current) {
-          current = s;
-          headerIndex.add(rows.length);
-          railLetters.add(s);
-          rows.add((null, s));
-        }
+        if (sections.isEmpty || sections.last.$1 != s) sections.add((s, []));
+        sections.last.$2.add(w);
       }
-      rows.add((SearchResult(w, -1, 0, 0), null));
     }
-    _rows = rows;
-    _railLetters = railLetters;
-    // k headers + (row - k) tiles sit above header k
-    _sectionOffsets = [
-      for (var k = 0; k < headerIndex.length; k++)
-        k * _headerExtent + (headerIndex[k] - k) * _tileExtent,
-    ];
+    _sections = sections;
+    _sectionOffsets = [];
+    var offset = 0.0;
+    for (final (_, words) in sections) {
+      _sectionOffsets.add(offset);
+      offset += _headerExtent + words.length * _tileExtent;
+    }
   }
 
   /// Section letter at a content position (binary search over section starts).
   String _labelAt(double pos) {
-    if (_railLetters.isEmpty) return '';
+    if (_sections.isEmpty) return '';
     var lo = 0, hi = _sectionOffsets.length - 1;
     while (lo < hi) {
       final mid = (lo + hi + 1) >> 1;
@@ -920,12 +919,12 @@ class _GroupedBrowseListState extends State<_GroupedBrowseList> {
         hi = mid - 1;
       }
     }
-    return _railLetters[lo];
+    return _sections[lo].$1 ?? '';
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_rows.isEmpty) {
+    if (_sections.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
 
@@ -933,18 +932,26 @@ class _GroupedBrowseListState extends State<_GroupedBrowseList> {
     // it doesn't double up with our own thumb.
     final list = ScrollConfiguration(
       behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-      child: ListView.builder(
+      // One fixed-extent sliver per section: finding the visible rows is plain
+      // division. A single list with two row heights (itemExtentBuilder) adds
+      // up the heights from row 0 for every visible row on every frame.
+      child: CustomScrollView(
         key: widget.storageKey,
         controller: _scroll,
-        itemCount: _rows.length,
-        itemExtentBuilder: (i, _) =>
-            _rows[i].$2 != null ? _headerExtent : _tileExtent,
-        itemBuilder: (context, i) {
-          final (result, header) = _rows[i];
-          if (header != null) return _SectionHeader(label: header);
-          if (result == null) return const SizedBox.shrink();
-          return _WordTile(result, onTap: () => widget.onOpen(result.word));
-        },
+        slivers: [
+          for (final (letter, words) in _sections) ...[
+            if (letter != null)
+              SliverToBoxAdapter(child: _SectionHeader(label: letter)),
+            SliverFixedExtentList.builder(
+              itemExtent: _tileExtent,
+              itemCount: words.length,
+              itemBuilder: (_, i) => _WordTile(
+                SearchResult(words[i], -1, 0, 0),
+                onTap: () => widget.onOpen(words[i]),
+              ),
+            ),
+          ],
+        ],
       ),
     );
 
@@ -963,17 +970,15 @@ class _SectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Center(
-      child: Container(
-        height: 48,
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.fromLTRB(24, 0, 16, 0),
-        child: Text(
-          label,
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w800,
-            color: theme.colorScheme.primary,
-          ),
+    return Container(
+      height: _GroupedBrowseListState._headerExtent,
+      alignment: Alignment.centerLeft,
+      padding: const EdgeInsets.fromLTRB(24, 0, 16, 0),
+      child: Text(
+        label,
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w800,
+          color: theme.colorScheme.primary,
         ),
       ),
     );
@@ -1066,9 +1071,8 @@ class _WordTile extends StatelessWidget {
     );
   }
 
-  /// One tile line. With [highlight], the matched range is accent-colored —
-  /// offsets come from the normalized matched string, so clamp on length in
-  /// case the raw string differs (decomposed Unicode / irregular whitespace).
+  /// One tile line. With [highlight], the matched range (offsets into the
+  /// text as displayed) is accent-colored.
   Widget _wordLine(
     String text, {
     required bool highlight,

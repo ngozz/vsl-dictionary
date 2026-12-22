@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../config.dart' show CdnConfig;
 import '../l10n/l10n.dart';
 import '../main.dart';
 import '../models/word.dart' show Region;
@@ -49,9 +51,14 @@ class _OnboardingPageState extends State<OnboardingPage> {
       ),
       _introStep(
         theme,
-        icon: Icons.wifi_off_outlined,
-        title: l.introOfflineTitle,
-        body: l.introOfflineBody,
+        icon: kIsWeb ? Icons.wifi : Icons.wifi_off_outlined,
+        title: kIsWeb ? l.introWebTitle : l.introOfflineTitle,
+        // Only the lite app has the download button this points to.
+        body: kIsWeb
+            ? l.introWebBody
+            : CdnConfig.useCdn
+                ? l.introOfflineBody
+                : l.introOfflineBodyFull,
       ),
       _introStep(
         theme,

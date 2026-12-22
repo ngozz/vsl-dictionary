@@ -75,10 +75,46 @@ class BatchSummary {
   int get succeeded => (total - failed.length).clamp(0, total);
 }
 
-/// name → entry for a raw manifest JSON. Top-level so [compute] can decode
-/// the ~450 KB catalog off the UI isolate.
-Map<String, VideoEntry> _decodeManifest(String raw) =>
-    VideoEntry.mapFromManifest(jsonDecode(raw) as Map<String, dynamic>);
+/// Version and name → entry for a raw manifest JSON. Top-level so [compute]
+/// can decode the ~450 KB catalog off the UI isolate.
+(String, Map<String, VideoEntry>) _decodeManifest(String raw) {
+  final map = jsonDecode(raw) as Map<String, dynamic>;
+  return ((map['version'] as String?) ?? '', VideoEntry.mapFromManifest(map));
+}
+
+/// Whether a persisted CDN manifest is older than the bundled one, i.e. left
+/// over from before an app update. Versions are ISO timestamps; one that
+/// can't be read never counts as older.
+@visibleForTesting
+bool isOlderManifest(String persisted, String bundled) {
+  final p = DateTime.tryParse(persisted);
+  final b = DateTime.tryParse(bundled);
+  return p != null && b != null && p.isBefore(b);
+}
+
+/// Whether a downloaded copy ([local]) is not the version [wanted]: sha256
+/// decides when both sides know it, the size otherwise.
+bool isStaleCopy(VideoEntry wanted, VideoEntry local) =>
+    wanted.sha256.isNotEmpty && local.sha256.isNotEmpty
+        ? wanted.sha256 != local.sha256
+        : wanted.size != local.size;
+
+/// Staged file name of a download attempt: `W.mp4#41` → `W~41.mp4`. One file
+/// per attempt, so a late write of a cancelled one never touches another's.
+@visibleForTesting
+String stagedFileName(String taskId) {
+  final i = taskId.lastIndexOf('.mp4#');
+  return '${taskId.substring(0, i)}~${taskId.substring(i + 5)}.mp4';
+}
+
+final _stagedPattern = RegExp(r'^(.+)~(\d+)\.mp4$');
+
+/// (video name, task id) of a staged file, or null for any other name.
+@visibleForTesting
+(String, String)? parseStagedFileName(String fileName) {
+  final m = _stagedPattern.firstMatch(fileName);
+  return m == null ? null : (m[1]!, '${m[1]}.mp4#${m[2]}');
+}
 
 /// File name of a path, for either separator (tests run on Windows too).
 String _fileNameOf(String path) => path.split(RegExp(r'[/\\]')).last;
@@ -93,19 +129,25 @@ Future<String> _sha256OfFile(String path) async =>
 /// everything else:
 ///
 ///  1. a `<name>.meta` sidecar whose size equals the file length wins, so an
-///     older downloaded copy stays playable until the user accepts an update;
+///     older downloaded copy stays playable until its update has arrived;
+///     likewise a `<name>.meta.new`, left by a crash between the swap of an
+///     update and that of its sidecar;
 ///  2. otherwise an exact size match against the merged catalog, then the
 ///     bundled one (heals copies completed while the app was closed, before
 ///     their sidecar was written) — the sidecar is (re)written;
 ///  3. anything else is broken or stray and is removed, as are orphaned
 ///     sidecars and unknown junk.
+///
+/// Only files of one listing are touched: a download of an older app version
+/// may still land here meanwhile. The staging directory is left alone (see
+/// [DownloadService]).
 @visibleForTesting
 Map<String, VideoEntry> sweepVideoDir(
     (String, Map<String, VideoEntry>, Map<String, VideoEntry>) args) {
   final (root, merged, bundled) = args;
   final promoted = <String, VideoEntry>{};
-  final dir = Directory(root);
-  for (final f in dir.listSync().whereType<File>().toList()) {
+  final files = Directory(root).listSync().whereType<File>().toList();
+  for (final f in files) {
     final p = _fileNameOf(f.path);
     if (!p.toLowerCase().endsWith('.mp4')) continue;
     final name = p.substring(0, p.length - 4);
@@ -116,23 +158,17 @@ Map<String, VideoEntry> sweepVideoDir(
       }
       final length = f.lengthSync();
       final meta = File('$root/$name.meta');
-      if (meta.existsSync()) {
-        try {
-          final j = jsonDecode(meta.readAsStringSync()) as Map<String, dynamic>;
-          final size = (j['size'] as num).toInt();
-          if (size == length) {
-            promoted[name] = VideoEntry(
-                name: name,
-                size: size,
-                sha256: (j['sha256'] as String?) ?? '');
-            continue;
-          }
-        } catch (_) {
-          // Unparseable sidecar: fall through to the catalog size match.
-        }
+      final own = _readSidecar(meta, name);
+      if (own != null && own.size == length) {
+        promoted[name] = own;
+        continue;
       }
       VideoEntry? match;
-      for (final e in [merged[name], bundled[name]]) {
+      for (final e in [
+        _readSidecar(File('${meta.path}.new'), name),
+        merged[name],
+        bundled[name],
+      ]) {
         if (e != null && e.sizeKnown && e.size == length) {
           match = e;
           break;
@@ -143,17 +179,17 @@ Map<String, VideoEntry> sweepVideoDir(
         continue;
       }
       promoted[name] = match;
-      meta.writeAsStringSync(jsonEncode(
-          {'name': name, 'size': match.size, 'sha256': match.sha256}));
+      meta.writeAsStringSync(_sidecarJson(match));
     } catch (e) {
       debugPrint('[DOWNLOAD] sweep $name: $e');
     }
   }
   // Anything still without a valid sidecar is broken: clean it up.
-  for (final f in dir.listSync().whereType<File>().toList()) {
+  for (final f in files) {
     final p = _fileNameOf(f.path);
     final lower = p.toLowerCase();
     try {
+      if (!f.existsSync()) continue; // removed above
       if (lower.endsWith('.mp4')) {
         if (!promoted.containsKey(p.substring(0, p.length - 4))) {
           f.deleteSync();
@@ -170,6 +206,83 @@ Map<String, VideoEntry> sweepVideoDir(
     }
   }
   return promoted;
+}
+
+String _sidecarJson(VideoEntry e) =>
+    jsonEncode({'name': e.name, 'size': e.size, 'sha256': e.sha256});
+
+/// The entry a sidecar records, or null when it is missing or unreadable.
+VideoEntry? _readSidecar(File file, String name) {
+  if (!file.existsSync()) return null;
+  try {
+    final j = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    return VideoEntry(
+        name: name,
+        size: (j['size'] as num).toInt(),
+        sha256: (j['sha256'] as String?) ?? '');
+  } catch (_) {
+    return null;
+  }
+}
+
+/// The entry [file] really is, or null when it is not [expected]. Throws when
+/// the file is missing.
+@visibleForTesting
+Future<VideoEntry?> verifyVideo(File file, VideoEntry expected) async {
+  final size = await file.length();
+  if (expected.sizeKnown && size != expected.size) return null;
+  if (expected.sha256.isEmpty) {
+    return VideoEntry(name: expected.name, size: size, sha256: '');
+  }
+  final sha = await compute(_sha256OfFile, file.path);
+  return sha == expected.sha256
+      ? VideoEntry(name: expected.name, size: size, sha256: sha)
+      : null;
+}
+
+/// Makes the verified [file] the local copy of [e] in [root], replacing an
+/// older one, and writes its sidecar. False (nothing changed) unless [wanted]
+/// still holds right before the swap. There is no await from there to
+/// [swapped], so nobody sees a new file with an old entry.
+///
+/// The new sidecar is on disk (`.meta.new`) before the swap, so a crash right
+/// after it is healed by [sweepVideoDir].
+@visibleForTesting
+Future<bool> swapInVideo(String root, File file, VideoEntry e,
+    {required bool Function() wanted, required void Function() swapped}) async {
+  final meta = '$root/${e.name}.meta';
+  final next = File('$meta.new');
+  final json = _sidecarJson(e);
+  try {
+    await next.writeAsString(json, flush: true);
+  } catch (err) {
+    debugPrint('[DOWNLOAD] sidecar ${e.name}: $err');
+  }
+  if (!wanted()) {
+    _deleteQuietly(next);
+    return false;
+  }
+  final target = '$root/${e.name}.mp4';
+  if (file.path != target) file.renameSync(target);
+  swapped();
+  try {
+    next.renameSync(meta);
+  } catch (_) {
+    try {
+      File(meta).writeAsStringSync(json);
+    } catch (err) {
+      debugPrint('[DOWNLOAD] sidecar ${e.name}: $err');
+    }
+  }
+  return true;
+}
+
+void _deleteQuietly(File file) {
+  try {
+    if (file.existsSync()) file.deleteSync();
+  } catch (e) {
+    debugPrint('[DOWNLOAD] delete ${file.path}: $e');
+  }
 }
 
 /// The batch total after an enqueue into the batch group.
@@ -216,8 +329,8 @@ bool backgroundStallSuspected({
 
 /// Which download attempt is current for each video.
 ///
-/// Every attempt gets its own task id (`<name>.mp4#<seq>`; the file name
-/// stays `<name>.mp4`). A cancelled task keeps sending acks for a while, so
+/// Every attempt gets its own task id (`<name>.mp4#<seq>`) and staged file
+/// (see [stagedFileName]). A cancelled task keeps sending acks for a while, so
 /// with one id per name a late `canceled` from a cancelled attempt would end
 /// a quick re-download of the same file. Updates for anything but the current
 /// attempt of a name are stale and must be ignored.
@@ -293,9 +406,15 @@ class DownloadAttempts {
 
 /// Downloads sign videos from the CDN and keeps verified local copies.
 ///
-/// Every finished download is verified (size, then sha256 when known) before
-/// a sidecar `<name>.meta` file is written; the sidecar is what makes a copy
-/// "promoted". Startup sweeps remove anything that lacks a valid sidecar.
+/// Every download lands in a staging directory, is verified there (size, then
+/// sha256 when known) and only then swapped in as `<name>.mp4`, with a sidecar
+/// `<name>.meta` that makes it "promoted". So a content update leaves the old
+/// copy playable until the new one is complete, whatever happens to the
+/// download. Startup sweeps remove anything that lacks a valid sidecar;
+/// staged files no task owns any more go once the native tasks are adopted.
+///
+/// A word opened without a local copy is fetched directly (see
+/// [ensureDownloaded]), not through the queue described below.
 ///
 /// The catalog (flat, no lesson grouping) also powers `canStream`, so the
 /// word-detail screen knows a video exists even when its asset is not
@@ -316,10 +435,16 @@ class DownloadAttempts {
 /// notification jobs per task.
 class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   static const _dirName = 'videos';
+  static const _stagingDir = '$_dirName/.staging'; // inside: same volume
   static const _taskGroup = 'vsl_downloads';
-  static const _playGroup = 'vsl_play'; // play-triggered: never notifies
+
+  /// Single-word tasks of app versions before the direct fetch: only ever
+  /// adopted or cancelled.
+  static const _playGroup = 'vsl_play';
   static const _maxConcurrent = 10;
 
+  /// The longest a single-word fetch may take (see [ensureDownloaded]).
+  static const _fetchTimeout = Duration(seconds: 20);
 
   /// Visual minimum for the "Đang huỷ…" state, so a fast cancel still reads
   /// as feedback instead of a flicker.
@@ -341,17 +466,24 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, VideoEntry> _downloaded = {};
 
   final Map<String, TaskStatus> _status = {}; // name → TaskStatus
-  final Map<String, Completer<bool>> _waiters = {};
-  final Map<String, String> _taskGroups = {}; // name → notification group
-  final ListQueue<(VideoEntry, String)> _pending = ListQueue(); // app-side queue
-  final Set<String> _pendingNames = <String>{};
+  final Map<String, String> _taskGroups = {}; // name → task group
+
+  /// App-side batch queue: name → entry, in insertion order.
+  final LinkedHashMap<String, VideoEntry> _pending = LinkedHashMap();
+
+  /// Single-word fetches in flight, shared by concurrent callers.
+  final Map<String, Future<bool>> _fetching = {};
   final Set<String> _canceled = <String>{}; // names the user just cancelled
 
   /// name → task id of the completed attempt whose file [_finish] is still
-  /// checking: busy until promoted (or dropped), so nothing re-enqueues — and
-  /// thereby deletes — a file while it is being hashed.
+  /// checking: busy until promoted (or dropped), so nothing downloads it
+  /// again meanwhile.
   final Map<String, String> _verifying = {};
-  Future<void> _enqueueChain = Future<void>.value(); // serialises enqueues
+
+  /// Done once the plugin has started (or could not). An enqueue before that
+  /// would leave no database record, so nothing could reschedule it.
+  final Completer<void> _started = Completer<void>();
+  late Future<void> _enqueueChain = _started.future; // serialises enqueues
 
   /// The plugin's re-enqueue of tasks a killed process lost (see
   /// [_rescheduleKilledTasks]); done once all of them are registered.
@@ -376,11 +508,19 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   int _deleteDone = 0;
   int _deleteTotal = 0;
   bool _deleting = false; // deleteAll running (set before its first await)
+  int _deleteGeneration = 0; // bumped by deleteAll: older fetches are dropped
 
   /// Failures of the running batch (name → entry, for a retry), and whether
   /// a batch is open and should report through [batchEnded] when it ends.
   final Map<String, VideoEntry> _batchFailed = {};
   bool _batchOpen = false;
+
+  /// Batch videos already downloaded a second time after a failed check.
+  final Set<String> _mismatchRetried = <String>{};
+
+  /// Ids of ended tasks whose plugin database record can go.
+  final Set<String> _settledRecords = <String>{};
+  Timer? _recordCleanup;
   final StreamController<BatchSummary> _batchEnded =
       StreamController<BatchSummary>.broadcast();
 
@@ -401,13 +541,24 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   bool _downloadAllOwned = false; // ...by a download-all of this process
   Future<void> _markerWrite = Future<void>.value(); // serialises the writes
 
+  /// Fetches the CDN manifest into the catalog (UpdateService.check, set by
+  /// main). Used when a download does not match the catalog: the CDN may
+  /// have newer media than this app knows of.
+  Future<void> Function()? refreshManifest;
+  static const _refreshWindow = Duration(minutes: 10);
+  Future<void>? _refresh;
+  DateTime? _refreshedAt;
+
   static const _remoteFile = 'remote_videos.json';
   static const _remoteEtagFile = 'remote_videos.etag'; // ETag of _remoteFile
 
   String _root = '';
   String _supportDir = '';
   Future<void>? _initializing;
+  final Completer<void> _ready = Completer<void>();
+  final DateTime _createdAt = DateTime.now();
   bool _active = false;
+  bool _storageReady = false; // local copies can be read and written
 
   /// The batch's notification (Android) / Live Activity (iOS 26+).
   final BatchProgress _batchProgress = BatchProgress.instance;
@@ -484,50 +635,94 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Makes sure [name] has a verified local copy, downloading it silently if
-  /// needed (play-triggered tasks never notify). True when ready to play.
-  /// iOS uses this to fetch before playback (AVPlayer cannot play 200-only
-  /// streams); Android uses it to keep an offline copy of watched words.
+  /// Whether [name] is downloading or waiting to.
+  bool isQueued(String name) => isBusy(name) || _pending.containsKey(name);
+
+  /// Makes sure [name] has a verified local copy, fetching it if needed.
+  /// True when ready to play; false when that failed or took too long.
+  ///
+  /// A direct foreground request, not a queued task: it neither waits behind
+  /// a running batch nor for the network to come back. Concurrent calls for
+  /// one video share it. Works as soon as [ready] is done, with or without
+  /// the plugin's queue.
   Future<bool> ensureDownloaded(String name) async {
-    if (!_active) return false;
+    await ready;
+    if (!_storageReady) return false;
     final n = _baseName(name);
     if (hasPlayableLocal(n)) return true;
-    // A verified entry whose file is gone or broken: drop it, or the enqueue
-    // below would skip the name as already downloaded. Not while a task for
-    // it runs (that one replaces the file and settles the waiter).
-    if (_downloaded.containsKey(n) && !isBusy(n)) _discardLocal(n);
-    // Needed now: pull it out of the app-side queue if it is waiting there.
-    if (_pendingNames.contains(n)) {
-      for (final r in _pending) {
-        if (r.$1.name == n) {
-          _batchBytes = (_batchBytes - r.$1.size).clamp(0, _batchBytes);
-          break;
+    // A verified entry whose file is gone or broken.
+    if (_downloaded.containsKey(n)) _discardLocal(n);
+    // Block body: returning the removed future would wait for itself.
+    return _fetching[n] ??= _fetch(n).whenComplete(() {
+      _fetching.remove(n);
+    });
+  }
+
+  Future<bool> _fetch(String name) async {
+    final generation = _deleteGeneration;
+    var expired = false;
+    final file = File(
+        '$_supportDir/$_stagingDir/${stagedFileName(_attempts.nextId(name))}');
+
+    Future<bool> run() async {
+      try {
+        // Twice at most: once more when the first copy fails its check.
+        for (var i = 0; i < 2 && !expired; i++) {
+          final expected = _catalogByName[name];
+          if (expected == null) return false;
+          final res = await _dl.request(Request(url: _urlOf(name), retries: 1));
+          if (expired) return false;
+          if (res.statusCode != 200) {
+            debugPrint('[DOWNLOAD] fetch $name: ${res.statusCode} '
+                '${res.reasonPhrase}');
+            return false;
+          }
+          await file.writeAsBytes(res.bodyBytes, flush: true);
+          final verified = await _check(name, file, expected);
+          if (verified == null) continue;
+          return await _swapIn(file, verified,
+              () => !expired && generation == _deleteGeneration);
         }
+      } catch (e) {
+        debugPrint('[DOWNLOAD] fetch $name: $e');
+      } finally {
+        _deleteQuietly(file);
       }
-      _pending.removeWhere((r) => r.$1.name == n);
-      _pendingNames.remove(n);
-      _batchTotal = (_batchTotal - 1).clamp(0, _batchTotal);
+      return false;
     }
-    final entry = _catalogByName[n];
-    enqueueAll([entry ?? VideoEntry(name: n, size: 0, sha256: '')],
-        group: _playGroup);
-    return waitFor(n);
+
+    final ok = await run().timeout(_fetchTimeout, onTimeout: () {
+      expired = true;
+      return false;
+    });
+    if (ok) _settleFetched(name);
+    // The batch may have finished it meanwhile.
+    return ok || hasPlayableLocal(name);
   }
 
-  /// Resolves when [name] reaches a terminal state: true = verified local
-  /// copy ready to play; false = failed/canceled/verification error, or
-  /// nothing in flight or queued for it (so nothing would ever settle it).
-  Future<bool> waitFor(String name) {
-    final n = _baseName(name);
-    if (hasPlayableLocal(n)) return Future.value(true);
-    final s = _status[n];
-    if (s != null && isFailure(s)) return Future.value(false);
-    if (!isBusy(n) && !_pendingNames.contains(n)) return Future.value(false);
-    return _waiters.putIfAbsent(n, () => Completer<bool>()).future;
-  }
-
-  void _completeWaiter(String name, bool ok) {
-    _waiters.remove(name)?.complete(ok);
+  /// [name] was just fetched directly: a batch that also wanted it counts it
+  /// as finished, and its native task (if any) is cancelled.
+  void _settleFetched(String name) {
+    _pending.remove(name);
+    _batchFailed.remove(name);
+    if (isBusy(name)) {
+      // Released: whatever that attempt still reports is stale.
+      final id = _attempts.release(name);
+      if (id != null) {
+        _expect.remove(id);
+        // Once registered: a cancel of an unknown task does nothing.
+        unawaited(_enqueueChain
+            .then((_) => _dl.cancelTasksWithIds([id]))
+            .then<void>((_) {}, onError: (Object e) {
+          debugPrint('[DOWNLOAD] cancel $name: $e');
+        }));
+      }
+    }
+    _taskGroups.remove(name);
+    _status[name] = TaskStatus.complete;
+    _settleBatch();
+    _refillQueue();
+    notifyListeners();
   }
 
   /// Resolves how a video filename plays.
@@ -558,6 +753,14 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   /// shared run, and a second call can never double-listen. Never throws.
   Future<void> initialize() => _initializing ??= _initialize();
 
+  /// Done once the catalog and the local copies are known: all that playing
+  /// a word needs. The plugin's start-up, which [initialize] also waits for,
+  /// can take many seconds after a killed batch. Never fails.
+  Future<void> get ready {
+    unawaited(initialize());
+    return _ready.future;
+  }
+
   Future<void> _initialize() async {
     WidgetsBinding.instance.addObserver(this);
     try {
@@ -569,14 +772,17 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
         final base = await getApplicationSupportDirectory();
         _supportDir = base.path;
         _root = '${base.path}/$_dirName';
-        await Directory(_root).create(recursive: true);
+        await Directory('$_supportDir/$_stagingDir').create(recursive: true);
       }
       // The catalog loads on every platform: it powers canStream/hasVideo
       // even on web and in the full flavor (cheap rootBundle read).
       await _loadCatalog();
       if (_active) {
-        await _loadDownloadAllMarker();
         await _sweepAndLoad();
+        _storageReady = true;
+        _ready.complete();
+        notifyListeners();
+        await _loadDownloadAllMarker();
         // Every repaint of the banner also moves the system progress.
         addListener(_syncProgress);
         _batchProgress.onCancel = () => unawaited(cancelBatch());
@@ -593,11 +799,19 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
         // BatchProgress) and single-word downloads stay silent. The plugin's
         // own reschedule would run on a timer, after the adoption below:
         // it runs here, before it (see _rescheduleKilledTasks).
-        await _dl.start(
-            autoCleanDatabase: true, doRescheduleKilledTasks: false);
+        await _dl.start(doRescheduleKilledTasks: false);
+        _started.complete();
+        // Not autoCleanDatabase: its cap of 500 records also drops those of
+        // waiting tasks, which the reschedule needs. Records go as their
+        // tasks end (see _forgetRecord); this only bounds what is missed.
+        _dl.database.cleanUp(
+            maxRecordCount: 10000,
+            maxAge: const Duration(days: 30),
+            autoClean: false);
         final rescheduled = await _rescheduleKilledTasks();
         await _adoptNativeTasks();
         _adopted = rescheduled;
+        if (rescheduled) unawaited(_clearStaging(_beforeThisRun));
         // Launched by the Cancel action of a notification the previous
         // process left behind. Always consumed: that also removes the
         // leftover notification. Only a batch still running natively (now
@@ -620,18 +834,26 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[DOWNLOAD] init failed: $e');
       _active = false;
     }
+    // Web, full flavor, or a failure.
+    if (!_ready.isCompleted) _ready.complete();
+    if (!_started.isCompleted) _started.complete();
     notifyListeners();
   }
 
   /// Loads the bundled media manifest (sizes + sha256 for verification) and
-  /// overlays the persisted CDN manifest, when there is one.
+  /// overlays the persisted CDN manifest, when there is one. One older than
+  /// the bundled manifest (kept across an app update) is dropped, with its
+  /// ETag: it would fail the check of every video changed since.
   Future<void> _loadCatalog() async {
+    var bundledVersion = '';
     try {
       final raw = await rootBundle.loadString('data/json/videos.json');
       if (raw.startsWith('\ufeff')) throw const FormatException('BOM');
+      final (version, entries) = await compute(_decodeManifest, raw);
+      bundledVersion = version;
       _bundledByName
         ..clear()
-        ..addAll(await compute(_decodeManifest, raw));
+        ..addAll(entries);
     } catch (e) {
       debugPrint('[DOWNLOAD] manifest unavailable: $e');
     }
@@ -641,9 +863,15 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
         if (f.existsSync()) {
           var raw = await f.readAsString();
           if (raw.startsWith('\ufeff')) raw = raw.substring(1);
-          _remoteByName
-            ..clear()
-            ..addAll(await compute(_decodeManifest, raw));
+          final (version, entries) = await compute(_decodeManifest, raw);
+          if (isOlderManifest(version, bundledVersion)) {
+            _deleteQuietly(File('$_supportDir/$_remoteEtagFile'));
+            _deleteQuietly(f);
+          } else {
+            _remoteByName
+              ..clear()
+              ..addAll(entries);
+          }
         }
       } catch (e) {
         debugPrint('[DOWNLOAD] persisted manifest unreadable: $e');
@@ -787,6 +1015,7 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       });
     }
     _adopted = true;
+    unawaited(_clearStaging(_beforeThisRun));
     _checkInterrupted();
     notifyListeners();
   }
@@ -844,25 +1073,110 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     if (outstanding > 0) _batchOpen = true;
   }
 
-  /// Records a verified copy and (over)writes its sidecar.
-  Future<void> _promote(String name, int size, String sha) async {
-    _downloaded[name] = VideoEntry(name: name, size: size, sha256: sha);
+  static String _urlOf(String name) => '${CdnConfig.baseUrl}/videos/$name.mp4';
+
+  /// Where [task] puts its file: staged, or the final path for a task of an
+  /// app version before the staging directory.
+  File _fileOfTask(Task task) => _isStaged(task)
+      ? File('$_supportDir/$_stagingDir/${task.filename}')
+      : fileFor(_nameOf(task));
+
+  static bool _isStaged(Task task) => task.directory == _stagingDir;
+
+  /// [verifyVideo], and when that fails, once more against a newer catalog
+  /// entry: the CDN may already serve a re-encoded video. Asks the CDN for
+  /// its manifest if this run knows of no newer entry.
+  Future<VideoEntry?> _check(
+      String name, File file, VideoEntry expected) async {
+    final verified = await verifyVideo(file, expected);
+    if (verified != null) return verified;
+    bool newer(VideoEntry? e) => e != null && isStaleCopy(e, expected);
+    if (!newer(_catalogByName[name])) await _refreshCatalog();
+    final now = _catalogByName[name];
+    return newer(now) ? verifyVideo(file, now!) : null;
+  }
+
+  /// At most one manifest fetch per [_refreshWindow], shared by every failed
+  /// check in it. Never fails.
+  Future<void> _refreshCatalog() {
+    final at = _refreshedAt;
+    final running = _refresh;
+    if (running != null &&
+        at != null &&
+        DateTime.now().difference(at) < _refreshWindow) {
+      return running;
+    }
+    Future<void> run() async {
+      try {
+        await refreshManifest?.call();
+      } catch (e) {
+        debugPrint('[DOWNLOAD] manifest refresh: $e');
+      }
+    }
+
+    _refreshedAt = DateTime.now();
+    return _refresh =
+        run().timeout(const Duration(seconds: 30), onTimeout: () {});
+  }
+
+  /// [swapInVideo] for this service's folder, keeping [_downloaded] in step.
+  Future<bool> _swapIn(File file, VideoEntry e, bool Function() wanted) =>
+      swapInVideo(_root, file, e,
+          wanted: wanted, swapped: () => _downloaded[e.name] = e);
+
+  /// Staged files older than this can't belong to a download that finished
+  /// in this run (with a margin: a move keeps the time of the last write).
+  DateTime get _beforeThisRun =>
+      _createdAt.subtract(const Duration(minutes: 2));
+
+  /// Deletes staged files last written before [before] that no current
+  /// attempt owns. At start-up only after the adoption: until then a file
+  /// may belong to a task this run does not know yet.
+  Future<void> _clearStaging(DateTime before) async {
     try {
-      await File(_metaPath(name)).writeAsString(
-          jsonEncode({'name': name, 'size': size, 'sha256': sha}));
-    } catch (_) {}
+      final dir = Directory('$_supportDir/$_stagingDir');
+      for (final f in (await dir.list().toList()).whereType<File>()) {
+        final written = await f.lastModified();
+        if (!written.isBefore(before)) continue;
+        final staged = parseStagedFileName(_fileNameOf(f.path));
+        if (staged != null &&
+            isBusy(staged.$1) &&
+            _attempts.isCurrent(staged.$1, staged.$2)) {
+          continue;
+        }
+        _deleteQuietly(f);
+      }
+    } catch (e) {
+      debugPrint('[DOWNLOAD] staging: $e');
+    }
+  }
+
+  /// Removes the plugin's database record of an ended task, so its database
+  /// only holds tasks a killed process may have to reschedule. Done a little
+  /// later, in bulk: the plugin stores the final status after reporting it.
+  /// (Should it come later still, a record with a final status stays behind,
+  /// which nothing reschedules.)
+  void _forgetRecord(String taskId) {
+    _settledRecords.add(taskId);
+    _recordCleanup ??= Timer(const Duration(seconds: 5), () async {
+      try {
+        while (_settledRecords.isNotEmpty) {
+          final ids = _settledRecords.take(100).toList();
+          _settledRecords.removeAll(ids);
+          await _dl.database.deleteRecordsWithIds(ids);
+        }
+      } catch (e) {
+        debugPrint('[DOWNLOAD] record cleanup: $e');
+      } finally {
+        _recordCleanup = null;
+      }
+    });
   }
 
   /// Drops a local copy: file, sidecar and the verified entry.
   void _discardLocal(String name) {
-    try {
-      final file = fileFor(name);
-      if (file.existsSync()) file.deleteSync();
-      final sidecar = File(_metaPath(name));
-      if (sidecar.existsSync()) sidecar.deleteSync();
-    } catch (e) {
-      debugPrint('[DOWNLOAD] discard $name: $e');
-    }
+    _deleteQuietly(fileFor(name));
+    _deleteQuietly(File(_metaPath(name)));
     _downloaded.remove(name);
   }
 
@@ -909,27 +1223,28 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
 
   // ── App-side queue ───────────────────────────────────────────────────────
 
-  /// A fresh attempt for [e], registered as its current one (expected entry
-  /// included). Every attempt gets its own task id; the file name stays
-  /// `<name>.mp4`.
-  DownloadTask _newTask(VideoEntry e, String group) {
+  /// A fresh batch attempt for [e], registered as its current one (expected
+  /// entry included: the catalog's, which may be newer than a queued [e]).
+  /// Every attempt gets its own task id and staged file.
+  DownloadTask _newTask(VideoEntry e) {
+    final taskId = _attempts.nextId(e.name);
     final task = DownloadTask(
-      taskId: _attempts.nextId(e.name),
-      group: group,
-      url: '${CdnConfig.baseUrl}/videos/${e.name}.mp4',
-      filename: '${e.name}.mp4',
+      taskId: taskId,
+      group: _taskGroup,
+      url: _urlOf(e.name),
+      filename: stagedFileName(taskId),
       baseDirectory: BaseDirectory.applicationSupport,
-      directory: _dirName,
+      directory: _stagingDir,
       allowPause: true, // resumes across Android's 9-min Worker cycles
       retries: 2,
-      // The native holding queue orders by priority (lower first), then by
-      // creation time: a word the user is waiting for takes the next free
-      // slot instead of queueing behind a flushed batch. Not 0: on Android
-      // 14+ that asks for a user-initiated job (needs a permission).
-      priority: group == _playGroup ? 1 : 5,
     );
     _track(task);
-    _expect[task.taskId] = e;
+    _expect[taskId] = _catalogByName[e.name] ?? e;
+    _taskGroups[e.name] = _taskGroup;
+    _status[e.name] = TaskStatus.enqueued;
+    // Late acks of a cancelled attempt can no longer touch this one: they
+    // carry the old task id (see _onUpdate).
+    _canceled.remove(e.name);
     return task;
   }
 
@@ -953,25 +1268,20 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     return _attempts.claim(task.taskId, name);
   }
 
-  /// Discards any old copy, then natively enqueues one task.
+  /// Natively enqueues one task. An old copy stays until its replacement has
+  /// been verified (see [_finish]).
   ///
   /// Enqueues are serialised: a cancel can then wait for the chain and know
   /// every announced task is registered natively (otherwise it would race the
   /// plugin and cancel an id it does not know yet).
-  void _enqueueNow(VideoEntry e, String group) {
-    _discardLocal(e.name);
-    // Late acks of a cancelled attempt can no longer touch this one: they
-    // carry the old task id (see _onUpdate).
-    _canceled.remove(e.name);
-    _status[e.name] = TaskStatus.enqueued;
-    final task = _newTask(e, group);
-    _taskGroups[e.name] = group;
+  void _enqueueNow(VideoEntry e) {
+    final task = _newTask(e);
     _enqueueChain = _enqueueChain.then<void>((_) async {
       var ok = false;
       try {
         ok = await _dl.enqueue(task);
       } catch (err) {
-        debugPrint('[DOWNLOAD] enqueue failed ($group): $err');
+        debugPrint('[DOWNLOAD] enqueue failed: $err');
       }
       if (!ok) _onEnqueueFailed(e.name, task.taskId);
     });
@@ -992,25 +1302,19 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     _status[name] = TaskStatus.failed;
     _expect.remove(taskId);
     _taskGroups.remove(name);
-    _completeWaiter(name, false);
     _settleBatch();
     _refillQueue();
     notifyListeners();
   }
 
   /// Tops the native queue back up to [_maxConcurrent] from [_pending]
-  /// (head-of-line: the queue drains in order, per group).
+  /// (the queue drains in order).
   void _refillQueue() {
-    while (_pending.isNotEmpty) {
-      final (e, group) = _pending.first;
-      var busyIn = 0;
-      _taskGroups.forEach((n, g) {
-        if (g == group && isBusy(n)) busyIn++;
-      });
-      if (busyIn >= _maxConcurrent) return;
-      _pending.removeFirst();
-      _pendingNames.remove(e.name);
-      _enqueueNow(e, group);
+    if (_pending.isEmpty) return;
+    for (var busy = busyBatchCount;
+        busy < _maxConcurrent && _pending.isNotEmpty;
+        busy++) {
+      _enqueueNow(_pending.remove(_pending.keys.first)!);
     }
   }
 
@@ -1026,19 +1330,8 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   /// and [_rescheduleKilledTasks] re-enqueues them on the next start.
   void _flushPendingToNative() {
     if (_pending.isEmpty) return;
-    final limit = _pending.length;
-    final tasks = <DownloadTask>[];
-    while (_pending.isNotEmpty && tasks.length < limit) {
-      final (e, group) = _pending.removeFirst();
-      _pendingNames.remove(e.name);
-      _canceled.remove(e.name);
-      // Registers the expected entry too, so background-flushed downloads
-      // get the same size/sha256 verification as foreground ones.
-      final task = _newTask(e, group);
-      _status[e.name] = TaskStatus.enqueued;
-      _taskGroups[e.name] = group;
-      tasks.add(task);
-    }
+    final tasks = [for (final e in _pending.values) _newTask(e)];
+    _pending.clear();
     _enqueueChain = _enqueueChain.then<void>((_) async {
       List<bool> ok;
       try {
@@ -1130,20 +1423,29 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     if (update is! TaskStatusUpdate) return;
     final task = update.task;
     final name = _attempts.nameOf(task.taskId) ?? _nameOf(task);
+    final complete = update.status == TaskStatus.complete;
+    if (update.status.isFinalState) _forgetRecord(task.taskId);
     // An attempt this run already cancelled or replaced (its acks trickle in
     // late), or a leftover from a previous run while this run has an attempt
     // of its own for the file: neither may touch the current state. A task
     // from a previous run (replayed by start(), or rescheduled by the plugin)
     // becomes the current attempt for its video when there is none.
-    if (!_claim(task, name)) return;
     // A cancelled task keeps emitting acks (and its notification worker keeps
     // running) for a while; none of that may move the in-app banner again.
-    if (_canceled.contains(name)) return;
-    // Already being verified: a repeated `complete` must not verify (and
-    // settle the waiter) twice.
+    if (!_claim(task, name) || _canceled.contains(name)) {
+      if (complete && _isStaged(task)) _deleteQuietly(_fileOfTask(task));
+      return;
+    }
+    // Already being verified, or done (start() can report a completion both
+    // from its database and from the native side): a repeated `complete`
+    // must not look for the staged file again.
     if (_verifying[name] == task.taskId) return;
+    if (complete && _status[name] == TaskStatus.complete) {
+      if (_isStaged(task)) _deleteQuietly(_fileOfTask(task));
+      return;
+    }
     _status[name] = update.status;
-    if (update.status == TaskStatus.complete) {
+    if (complete) {
       unawaited(_finish(name, task));
     } else {
       if (!_isBusy(update.status)) {
@@ -1151,12 +1453,10 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (update.status == TaskStatus.canceled) {
         // Cancel is not a failure: no error notification.
-        _completeWaiter(name, false);
         _taskGroups.remove(name);
         _settleBatch();
       } else if (isFailure(update.status)) {
         if (task.group == _taskGroup) _noteBatchFailure(name);
-        _completeWaiter(name, false);
         _taskGroups.remove(name);
         _settleBatch();
       }
@@ -1178,60 +1478,59 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       s == TaskStatus.canceled ||
       s == TaskStatus.notFound;
 
+  /// Verifies the staged file of a completed task and swaps it in as the
+  /// local copy. Whatever goes wrong, only the staged file is dropped.
   Future<void> _finish(String name, Task task) async {
     // A cancel (or, rarely, another attempt adopted for the same file) can
     // land while this one is being verified.
-    bool current() => _attempts.isCurrent(name, task.taskId);
+    bool wanted() =>
+        _attempts.isCurrent(name, task.taskId) &&
+        !_canceled.contains(name) &&
+        !_deleting;
     _verifying[name] = task.taskId; // before the first await: busy from here
-    var ok = true;
     // Tasks adopted from a previous run (or replayed by start()) have no
     // registered expectation: the merged catalog still verifies them.
-    final expected = _expect.remove(task.taskId) ?? catalogEntry(name);
-    final file = fileFor(name);
+    final expected = _expect.remove(task.taskId) ??
+        catalogEntry(name) ??
+        VideoEntry(name: name, size: 0, sha256: '');
+    final file = _fileOfTask(task);
+    final staged = _isStaged(task);
+    var ok = false;
+    var mismatch = false;
     try {
-      if (!file.existsSync()) {
-        throw FileSystemException('missing after download', file.path);
+      if (!staged && hasPlayableLocal(name)) {
+        // A task of an older app version wrote (or once meant to write) the
+        // copy itself, and the sweep or a later download vouches for it.
+        ok = true;
+      } else {
+        final verified = await _check(name, file, expected);
+        mismatch = verified == null;
+        ok = verified != null && await _swapIn(file, verified, wanted);
       }
-      final actual = file.lengthSync();
-      if (expected != null && expected.sizeKnown && actual != expected.size) {
-        throw FileSystemException(
-            'size mismatch for $name ($actual != ${expected.size})', file.path);
-      }
-      var sha = '';
-      final expectedSha = expected?.sha256 ?? '';
-      if (expectedSha.isNotEmpty) {
-        sha = await compute(_sha256OfFile, file.path);
-        if (sha != expectedSha) {
-          throw FileSystemException('sha mismatch for $name', file.path);
-        }
-      }
-      // Cancelled (or delete-all started, or replaced) while verifying: not
-      // a keeper. Checked last: a cancel may land while the hash runs.
-      if (_canceled.contains(name) || _deleting || !current()) {
-        throw FileSystemException('dropped after cancel', file.path);
-      }
-      await _promote(name, actual, sha);
     } catch (e) {
-      ok = false;
-      debugPrint('[DOWNLOAD] verify failed: $e');
-      // A cancelled name already reads "canceled", and a replaced attempt's
-      // state belongs to the newer one; anything else must not stay
-      // "complete" (waitFor would then wait forever).
-      if (current() && !_canceled.contains(name)) {
-        _status[name] = TaskStatus.failed;
-        if (task.group == _taskGroup) _noteBatchFailure(name);
-      }
-      // A newer attempt owns the file name now; its copy is not ours to drop.
-      // Otherwise the whole local copy goes (file, sidecar and entry): an
-      // entry left behind without its file would make ensureDownloaded
-      // skip the re-fetch for good.
-      if (current() || _attempts.currentOf(name) == null) _discardLocal(name);
+      debugPrint('[DOWNLOAD] verify $name: $e');
+    }
+    if (staged) {
+      _deleteQuietly(file); // already gone after the swap
+    } else if (!ok && !hasPlayableLocal(name)) {
+      _discardLocal(name);
     }
     if (_verifying[name] == task.taskId) _verifying.remove(name);
-    // The waiter and the group belong to the current attempt: a cancel
-    // already settled them, a newer attempt settles them itself.
-    if (current()) {
-      _completeWaiter(name, ok);
+    final batch = task.group == _taskGroup;
+    // Damaged on the way: one more download before it counts as failed.
+    if (mismatch && batch && wanted() && _mismatchRetried.add(name)) {
+      debugPrint('[DOWNLOAD] $name does not match the catalog, retrying');
+      _enqueueNow(expected);
+      notifyListeners();
+      return;
+    }
+    // A cancel already settled the name, a newer attempt settles it itself.
+    if (_attempts.isCurrent(name, task.taskId)) {
+      if (!ok && !_canceled.contains(name)) {
+        // Anything else must not stay "complete".
+        _status[name] = TaskStatus.failed;
+        if (batch) _noteBatchFailure(name);
+      }
       _taskGroups.remove(name);
     }
     _settleBatch();
@@ -1241,23 +1540,19 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   static String _nameOf(Task task) {
-    var n = task.filename;
-    if (n.toLowerCase().endsWith('.mp4')) n = n.substring(0, n.length - 4);
-    return n;
+    final n = task.filename;
+    return parseStagedFileName(n)?.$1 ?? _baseName(n);
   }
 
   // ── Enqueueing ───────────────────────────────────────────────────────────
 
-  bool _isBusyOrDone(String name) =>
-      _downloaded.containsKey(name) || isBusy(name);
-
-  /// Downloads [entries], skipping busy/queued ones and — unless [replace] —
-  /// already-downloaded ones. With [replace] (content updates) a downloaded
-  /// copy is dropped (file, sidecar, entry) and fetched again. Returns how
-  /// many files were added: started now plus queued app-side. Downloads
-  /// continue after app close (WorkManager on Android, background URLSession
-  /// on iOS). The default group is the batch, shown by the app-owned
-  /// notification (BatchProgress); the play group stays silent.
+  /// Downloads [entries] as (part of) the batch, skipping busy/queued ones
+  /// and downloaded ones; with [replace] (content updates) only those that
+  /// already are the wanted version. A replaced copy stays playable until the
+  /// new one is verified. Returns how many files were added: started now plus
+  /// queued app-side. Downloads continue after app close (WorkManager on
+  /// Android, background URLSession on iOS), shown by the app-owned
+  /// notification (BatchProgress).
   ///
   /// [continued]: the user started this batch (download-all, update, retry)
   /// from the foreground, so on iOS 26+ the system may keep the app running
@@ -1267,68 +1562,52 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   /// across a killed process until the batch settles (see
   /// [BatchSummary.interrupted]).
   int enqueueAll(List<VideoEntry> entries,
-      {String? group,
-      bool replace = false,
+      {bool replace = false,
       bool continued = false,
       bool downloadAll = false}) {
     if (!_active || entries.isEmpty) return 0;
-    final taskGroup = group ?? _taskGroup;
-    if (taskGroup == _taskGroup) _batchProgress.askPermission();
-    var outstanding = 0;
-    _taskGroups.forEach((n, g) {
-      if (g == taskGroup && isBusy(n)) outstanding++;
-    });
+    _batchProgress.askPermission();
+    final outstanding = busyBatchCount;
     final slots = (_maxConcurrent - outstanding).clamp(0, _maxConcurrent);
     var created = 0;
-    var createdBatch = 0;
     var queued = 0;
     var addedBytes = 0;
     for (final e in entries) {
-      if (isBusy(e.name) || _pendingNames.contains(e.name)) continue;
-      if (_downloaded.containsKey(e.name)) {
-        if (!replace) continue;
-        _discardLocal(e.name); // the old copy goes; the new one replaces it
+      if (isQueued(e.name)) continue;
+      final local = _downloaded[e.name];
+      if (local != null &&
+          !(replace && isStaleCopy(_catalogByName[e.name] ?? e, local))) {
+        continue;
       }
-      // Play-group (single word) downloads never wait in the queue.
-      if (taskGroup == _taskGroup && created >= slots) {
-        _pending.addLast((e, taskGroup));
-        _pendingNames.add(e.name);
+      if (created >= slots) {
+        _pending[e.name] = e;
         _canceled.remove(e.name);
         queued++;
-        addedBytes += e.size;
       } else {
-        _enqueueNow(e, taskGroup);
+        _enqueueNow(e);
         created++;
-        if (taskGroup == _taskGroup) {
-          createdBatch++;
-          addedBytes += e.size;
-        }
       }
+      addedBytes += e.size;
     }
-    if (taskGroup == _taskGroup) {
-      final fresh = _batchTotal == 0;
-      final added = createdBatch + queued;
-      // The in-app banner uses (total − busy − pending). A fresh batch takes
-      // what is outstanding now; a running one grows by exactly what was
-      // added (its finished files stay counted, so 60/100 + 30 → 60/130).
-      _batchTotal = nextBatchTotal(_batchTotal,
-          outstanding: outstanding + createdBatch + pendingBatchCount,
-          added: added);
-      _canceling = false; // a fresh batch wins over a lingering cancel state
-      if (added > 0) {
-        _batchOpen = true;
-        if (downloadAll) _setDownloadAllMarker(true);
-        // Bytes follow the same rule: a growing batch adds what was added.
-        final remaining = _remainingBatchBytes();
-        final grown = fresh ? 0 : _batchBytes + addedBytes;
-        _batchBytes = grown > remaining ? grown : remaining;
-      }
+    final fresh = _batchTotal == 0;
+    final added = created + queued;
+    // The in-app banner uses (total − busy − pending). A fresh batch takes
+    // what is outstanding now; a running one grows by exactly what was
+    // added (its finished files stay counted, so 60/100 + 30 → 60/130).
+    _batchTotal = nextBatchTotal(_batchTotal,
+        outstanding: outstanding + created + pendingBatchCount, added: added);
+    _canceling = false; // a fresh batch wins over a lingering cancel state
+    if (added > 0) {
+      _batchOpen = true;
+      if (downloadAll) _setDownloadAllMarker(true);
+      // Bytes follow the same rule: a growing batch adds what was added.
+      final remaining = _remainingBatchBytes();
+      final grown = fresh ? 0 : _batchBytes + addedBytes;
+      _batchBytes = grown > remaining ? grown : remaining;
     }
     notifyListeners();
-    if (continued && taskGroup == _taskGroup && createdBatch + queued > 0) {
-      _batchProgress.startContinued();
-    }
-    return created + queued;
+    if (continued && added > 0) _batchProgress.startContinued();
+    return added;
   }
 
   /// Catalog entries not already downloaded, in flight or queued.
@@ -1336,88 +1615,59 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     if (!_active) return const [];
     return [
       for (final e in _catalogByName.values)
-        if (!_isBusyOrDone(e.name) && !_pendingNames.contains(e.name)) e,
+        if (!_downloaded.containsKey(e.name) && !isQueued(e.name)) e,
     ];
   }
 
   /// Cancels the current batch: in-flight tasks are canceled, app-side
   /// pending entries are dropped; downloaded copies are kept.
-  Future<void> cancelBatch() => _cancelNames(
-        [
-          for (final r in _pending)
-            if (r.$2 == _taskGroup) r.$1.name,
-          ..._taskGroups.entries
-              .where((e) => e.value == _taskGroup)
-              .map((e) => e.key),
-        ],
-        batch: true,
-        visual: true,
-        nativeGroups: const [_taskGroup],
-      );
+  Future<void> cancelBatch() => _cancelGroups(const [_taskGroup]);
 
-  /// One cancel path for every caller.
+  /// Ends the batch and cancels everything in [groups] (the batch's is always
+  /// one of them), for the cancel button and delete-all.
   ///
-  /// 1. Drops matching entries from the app-side queue and marks them
-  ///    cancelled synchronously, then repaints — the banner switches to
+  /// 1. Empties the app-side queue and marks the names cancelled
+  ///    synchronously, then repaints — with [visual] the banner switches to
   ///    "Đang huỷ…" immediately.
   /// 2. Only then waits for the enqueue chain and asks the plugin to cancel
   ///    the native ids, with a timeout so the banner can never stick.
-  /// 3. For [nativeGroups], also cancels native tasks of those groups the
-  ///    app does not track (e.g. flushed in the background, then orphaned).
+  /// 3. Also cancels native tasks of [groups] the app does not track (e.g.
+  ///    flushed in the background, then orphaned).
   /// 4. If the wait in 2 gave up (a large flush, or the reschedule of killed
   ///    tasks, still registering), does 2 and 3 again once that has landed:
   ///    see [_cancelLate].
-  Future<void> _cancelNames(
-    Iterable<String> names, {
-    bool batch = false,
-    bool visual = true,
-    List<String> nativeGroups = const [],
-  }) async {
-    final targets = {for (final n in names) _baseName(n)};
-    if (targets.isEmpty && nativeGroups.isEmpty) return;
+  Future<void> _cancelGroups(List<String> groups, {bool visual = true}) async {
     final started = DateTime.now();
     final ids = <String>[];
-    var droppedFromBatch = 0;
-    var droppedBytes = 0;
+    final targets = {
+      ..._pending.keys,
+      for (final e in _taskGroups.entries)
+        if (groups.contains(e.value)) e.key,
+    };
+    _pending.clear();
     for (final n in targets) {
-      final wasPending = _pending.any(
-          (r) => r.$1.name == n && r.$2 == _taskGroup);
-      if (wasPending || _taskGroups[n] == _taskGroup) {
-        droppedFromBatch++;
-        droppedBytes += _catalogByName[n]?.size ?? 0;
-      }
       // The attempt stops being current: its late acks are ignored (see
       // _onUpdate), and a re-download gets a fresh id.
       final id = _attempts.release(n);
       // Read before the status is overwritten below.
-      if (!wasPending && isBusy(n) && id != null) ids.add(id);
+      if (isBusy(n) && id != null) ids.add(id);
       _canceled.add(n); // ignore the plugin's acks for this task
-      _pendingNames.remove(n);
       _taskGroups.remove(n);
       _status[n] = TaskStatus.canceled;
       if (id != null) _expect.remove(id); // no verification once cancelled
-      _completeWaiter(n, false);
     }
-    _pending.removeWhere((r) => targets.contains(r.$1.name));
-    // A partial cancel must not make the banner count cancelled items as
-    // finished; a full batch cancel clears the total outright and reports
-    // no summary.
-    if (batch) {
-      _batchTotal = 0;
-      _batchBytes = 0;
-      _batchOpen = false;
-      _batchFailed.clear();
-      _batchGeneration++;
-      _setDownloadAllMarker(false); // cancelled or deleted: nothing to resume
-      // What the reschedule still brings back belonged to what was just
-      // cancelled: it must not come back (see _claim, _adoptNativeTasks).
-      if (!_adopted) _droppedLeftoverGroups.addAll(nativeGroups);
-    } else if (droppedFromBatch > 0) {
-      _batchTotal = (_batchTotal - droppedFromBatch).clamp(0, _batchTotal);
-      _batchBytes = (_batchBytes - droppedBytes).clamp(0, _batchBytes);
-    }
+    // A cancel clears the total outright and reports no summary.
+    _batchTotal = 0;
+    _batchBytes = 0;
+    _batchOpen = false;
+    _batchFailed.clear();
+    _mismatchRetried.clear();
+    _batchGeneration++;
+    _setDownloadAllMarker(false); // cancelled or deleted: nothing to resume
+    // What the reschedule still brings back belonged to what was just
+    // cancelled: it must not come back (see _claim, _adoptNativeTasks).
+    if (!_adopted) _droppedLeftoverGroups.addAll(groups);
     _canceling = visual;
-    _refillQueue(); // a partial cancel must not stall the rest of the batch
     notifyListeners();
 
     try {
@@ -1432,7 +1682,7 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       });
       if (!registered) {
         // Whatever of it registers after this pass would download unseen.
-        unawaited(_registrations.then((_) => _cancelLate(ids, nativeGroups)));
+        unawaited(_registrations.then((_) => _cancelLate(ids, groups)));
       }
       if (ids.isNotEmpty) {
         await _dl
@@ -1443,7 +1693,7 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
           return false;
         });
       }
-      for (final group in nativeGroups) {
+      for (final group in groups) {
         await _cancelUntracked(group)
             .timeout(const Duration(seconds: 10))
             .catchError((Object err) {
@@ -1513,13 +1763,13 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       _canceled.add(name);
       if (wasCurrent) {
         // Adopted from an update but never grouped: end it like a cancel,
-        // so it does not stay busy (or "complete" while _finish drops it)
-        // and its waiter pending for good.
+        // so it does not stay busy (or "complete" while _finish drops it).
         final s = _status[name];
-        if (s != null && !isFailure(s) && !_downloaded.containsKey(name)) {
+        if (s != null &&
+            !isFailure(s) &&
+            (_isBusy(s) || !_downloaded.containsKey(name))) {
           _status[name] = TaskStatus.canceled;
         }
-        _completeWaiter(name, false);
       }
     }
     await _dl.cancelAll(tasks: orphans);
@@ -1554,6 +1804,7 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     if (_batchTotal > 0) _batchGeneration++;
     _batchOpen = false;
     _batchFailed.clear();
+    _mismatchRetried.clear();
     _batchTotal = 0;
     _batchBytes = 0;
   }
@@ -1590,8 +1841,8 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
     _taskGroups.forEach((n, g) {
       if (g == _taskGroup && isBusy(n)) bytes += _catalogByName[n]?.size ?? 0;
     });
-    for (final r in _pending) {
-      if (r.$2 == _taskGroup) bytes += r.$1.size;
+    for (final e in _pending.values) {
+      bytes += e.size;
     }
     return bytes;
   }
@@ -1609,8 +1860,7 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
       .length;
 
   /// Batch videos waiting in the app-side queue.
-  int get pendingBatchCount =>
-      _pending.where((r) => r.$2 == _taskGroup).length;
+  int get pendingBatchCount => _pending.length;
 
   /// The baked total of the current batch (0 when idle).
   int get batchTotal => _batchTotal;
@@ -1627,16 +1877,10 @@ class DownloadService extends ChangeNotifier with WidgetsBindingObserver {
   Future<int> deleteAll() async {
     if (_deleting) return 0; // already deleting (double tap)
     _deleting = true;
+    _deleteGeneration++;
     try {
-      _pending.clear();
-      _pendingNames.clear();
-      // Only active work needs cancelling — walking the whole catalog would
-      // mark hundreds of untouched videos "cancelled" for nothing. Native
-      // tasks the app lost track of are cancelled per group.
-      await _cancelNames(_taskGroups.keys.toList(),
-          batch: true,
-          visual: false,
-          nativeGroups: const [_taskGroup, _playGroup]);
+      await _cancelGroups(const [_taskGroup, _playGroup], visual: false);
+      await _clearStaging(DateTime.now());
       final names = _downloaded.keys.toList();
       if (names.isEmpty) return 0;
       _deleteTotal = names.length;

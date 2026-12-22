@@ -45,9 +45,9 @@ class UpdateService extends ChangeNotifier {
     lastError = null;
     notifyListeners();
     try {
-      // The persisted manifest (and so its ETag) is known once the download
-      // service has initialised; the merged catalog lives there too.
-      await _downloads.initialize();
+      // The persisted manifest (and so its ETag) is known once the catalog
+      // has loaded.
+      await _downloads.ready;
       final etag = await _downloads.persistedManifestEtag();
       var res = await _fetchManifest(etag);
       if (res.body == null) {
@@ -101,7 +101,10 @@ class UpdateService extends ChangeNotifier {
       if (res.statusCode != 200) {
         throw HttpException('manifest HTTP ${res.statusCode}');
       }
-      var body = await utf8.decoder.bind(res).join();
+      var body = await utf8.decoder
+          .bind(res)
+          .join()
+          .timeout(const Duration(seconds: 60));
       if (body.startsWith('\ufeff')) body = body.substring(1); // PS5 BOM guard
       return (body: body, etag: res.headers.value(HttpHeaders.etagHeader));
     } finally {
@@ -110,8 +113,8 @@ class UpdateService extends ChangeNotifier {
   }
 
   /// Videos whose CDN copy differs from the locally downloaded one
-  /// (re-encodes etc.). Only downloaded files can become stale. sha256 decides
-  /// when both sides have one; otherwise the size does.
+  /// (re-encodes etc.), except those already being replaced. Only downloaded
+  /// files can become stale; see [isStaleCopy].
   List<VideoEntry> changedEntriesFor(DownloadService dl) {
     final remote = _remote;
     if (remote == null) return const [];
@@ -119,18 +122,11 @@ class UpdateService extends ChangeNotifier {
     for (final name in dl.downloadedNames) {
       final r = remote.byName[name];
       final local = dl.downloadedEntry(name);
-      if (r == null || local == null) continue;
-      if (isStale(r, local)) out.add(r);
+      if (r == null || local == null || dl.isQueued(name)) continue;
+      if (isStaleCopy(r, local)) out.add(r);
     }
     return out;
   }
-
-  /// Whether a downloaded copy ([local]) differs from the CDN's ([remote]):
-  /// sha256 decides when both sides know it, the size otherwise.
-  static bool isStale(VideoEntry remote, VideoEntry local) =>
-      remote.sha256.isNotEmpty && local.sha256.isNotEmpty
-          ? remote.sha256 != local.sha256
-          : remote.size != local.size;
 }
 
 /// Top-level so [compute] can decode the manifest off the UI isolate.

@@ -152,10 +152,10 @@ abstract class AppLocalizations {
   /// **'Lỗi tải dữ liệu:\n{error}'**
   String loadError(String error);
 
-  /// Snackbar when the downloader could not start (lite flavor): downloads are off; Android still streams, iOS cannot play (it downloads before playing).
+  /// Snackbar when the downloader could not start (lite flavor): "download all" and updates are off; words still play.
   ///
   /// In vi, this message translates to:
-  /// **'Hiện không thể tải video về máy. Trên iOS, video sẽ không phát được.'**
+  /// **'Hiện không thể tải video về máy.'**
   String get cdnUnavailable;
 
   /// Search field placeholder while the favorites-only filter is on.
@@ -338,11 +338,11 @@ abstract class AppLocalizations {
   /// **'Toàn bộ nội dung đã được tải về máy.'**
   String get allDownloaded;
 
-  /// No description provided for @downloadOnWifi.
+  /// Snackbar after the user declined to download on mobile data.
   ///
   /// In vi, this message translates to:
-  /// **'Sẽ tải khi có Wi-Fi (mở lại màn hình này).'**
-  String get downloadOnWifi;
+  /// **'Chưa bắt đầu tải.'**
+  String get nothingDownloaded;
 
   /// No description provided for @downloadStarted.
   ///
@@ -578,6 +578,18 @@ abstract class AppLocalizations {
   /// **'Phát chậm'**
   String get slowMotion;
 
+  /// Word screen: the video exists but could not be loaded or played; shown with a Retry button.
+  ///
+  /// In vi, this message translates to:
+  /// **'Không tải được video. Hãy kiểm tra kết nối mạng rồi thử lại.'**
+  String get videoError;
+
+  /// Word screen: there is no video for this word.
+  ///
+  /// In vi, this message translates to:
+  /// **'Từ này chưa có video'**
+  String get videoMissing;
+
   /// No description provided for @variantMain.
   ///
   /// In vi, this message translates to:
@@ -653,7 +665,7 @@ abstract class AppLocalizations {
   /// No description provided for @introWelcomeBody.
   ///
   /// In vi, this message translates to:
-  /// **'Từ điển Ký hiệu Việt Nam — tra cứu nhanh hơn 4.300 từ ký hiệu, phân theo vùng miền (Bắc / Trung / Nam).'**
+  /// **'Từ điển Ký hiệu Việt Nam — tra cứu nhanh hơn 4300 từ ký hiệu, phân theo vùng miền (Bắc / Trung / Nam).'**
   String get introWelcomeBody;
 
   /// No description provided for @introOfflineTitle.
@@ -667,6 +679,24 @@ abstract class AppLocalizations {
   /// In vi, this message translates to:
   /// **'Vào Cài đặt → “Tải toàn bộ từ điển” (~513 MB) để tải mọi video về máy. Sau đó tắt “Kiểm tra cập nhật khi mở ứng dụng” — khi đó app không cần mạng nữa.'**
   String get introOfflineBody;
+
+  /// Onboarding, full flavor (all videos bundled): replaces introOfflineBody.
+  ///
+  /// In vi, this message translates to:
+  /// **'Mọi video đã có sẵn trong ứng dụng — không cần tải thêm, không cần mạng.'**
+  String get introOfflineBodyFull;
+
+  /// Onboarding on the web: replaces introOfflineTitle.
+  ///
+  /// In vi, this message translates to:
+  /// **'Xem video trực tuyến'**
+  String get introWebTitle;
+
+  /// No description provided for @introWebBody.
+  ///
+  /// In vi, this message translates to:
+  /// **'Bản web phát video trực tuyến nên cần có mạng. Để tra cứu khi không có mạng, hãy cài ứng dụng Android hoặc iOS.'**
+  String get introWebBody;
 
   /// No description provided for @introSourceTitle.
   ///

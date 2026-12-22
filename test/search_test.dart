@@ -302,6 +302,90 @@ void main() {
       );
     });
   });
+
+  // Punctuation separates words like a space, in entries and queries.
+  group('punctuation and spacing', () {
+    Word w(String word, [String en = '']) =>
+        Word(id: word, word: word, description: '', wordEn: en, type: '0');
+
+    final s = DictionaryService()
+      ..loadWordsForTest([
+        w('Cam-pu-chia', 'cambodia'),
+        w('Bà Rịa - Vũng Tàu', 'ba ria - vung tau'),
+        w('1 000 000 (một triệu)', '1 000 000 (one million)'),
+        w('Chiên/rán (1)(2)', 'fry'),
+        w('anh hai, anh cả', 'eldest brother'),
+        w('anh rể', 'brother-in-law'),
+        w('áo thun', 't-shirt'),
+        w('các bạn (2 người) ', 'you two'),
+        w('cháu ngoại', 'granddaughter from daughter'),
+        w('bán cầu', 'northern hemisphere'),
+        w('an hưởng', 'enjoy'),
+      ]);
+
+    /// The part of the displayed headword a result highlights.
+    String marked(SearchResult r) => (r.onEnglish ? r.word.wordEn : r.word.word)
+        .substring(r.matchStart, r.matchStart + r.matchLength);
+
+    (String, String) first(String q, {bool english = false}) {
+      final rs = s.search(q, searchEnglish: english, searchVietnamese: !english);
+      expect(rs, isNotEmpty, reason: q);
+      return (rs.first.word.word, marked(rs.first));
+    }
+
+    test('vietnamese', () {
+      expect(first('cam pu chia'), ('Cam-pu-chia', 'Cam-pu-chia'));
+      expect(first('Cam-pu-chia'), ('Cam-pu-chia', 'Cam-pu-chia'));
+      expect(first('cam pu'), ('Cam-pu-chia', 'Cam-pu'));
+      expect(first('ba ria vung tau'),
+          ('Bà Rịa - Vũng Tàu', 'Bà Rịa - Vũng Tàu'));
+      expect(first('vũng tàu'), ('Bà Rịa - Vũng Tàu', 'Vũng Tàu'));
+      expect(first('mot trieu'), ('1 000 000 (một triệu)', 'một triệu'));
+      expect(first('mot trieu '), ('1 000 000 (một triệu)', 'một triệu'));
+      expect(first('(một triệu)'), ('1 000 000 (một triệu)', 'một triệu'));
+      expect(first('rán'), ('Chiên/rán (1)(2)', 'rán'));
+      expect(first('anh hai anh ca'), ('anh hai, anh cả', 'anh hai, anh cả'));
+      expect(first('2  người '), ('các bạn (2 người) ', '2 người'));
+      expect(s.search(' - ('), isEmpty);
+    });
+
+    test('without spaces: found last, whole match highlighted', () {
+      expect(first('campuchia'), ('Cam-pu-chia', 'Cam-pu-chia'));
+      expect(s.search('campuchia').single.rank, 8);
+      expect(first('campuc'), ('Cam-pu-chia', 'Cam-pu-c')); // still typing
+      expect(s.search('campuc '), isEmpty); // finished: whole words only
+      expect(first('vungtau'), ('Bà Rịa - Vũng Tàu', 'Vũng Tàu'));
+      // Too short to join syllables: not "an hưởng".
+      expect([for (final r in s.search('anh')) r.word.word],
+          isNot(contains('an hưởng')));
+    });
+
+    test('accents still decide in a match without spaces', () {
+      final s = DictionaryService()
+        ..loadWordsForTest([w('ha noi'), w('Hà Nội')]);
+      expect(s.search('hànội').first.word.word, 'Hà Nội');
+    });
+
+    test('english', () {
+      expect(first('brother in law', english: true),
+          ('anh rể', 'brother-in-law'));
+      expect(first('t shirt', english: true), ('áo thun', 't-shirt'));
+      expect(first('tshirt', english: true), ('áo thun', 't-shirt'));
+      expect(first('one million ', english: true),
+          ('1 000 000 (một triệu)', 'one million'));
+      // Every word start counts, not just the first occurrence.
+      final d = s.search('daughter', searchEnglish: true).single;
+      expect((d.rank, d.matchStart), (3, 19));
+      expect(first('he', english: true), ('bán cầu', 'he'));
+    });
+
+    test('punctuation does not change the browse order', () {
+      final s = DictionaryService()
+        ..loadWordsForTest([w('báo (con báo)'), w('báo'), w('bao')]);
+      expect([for (final x in s.browse()) x.word],
+          ['bao', 'báo', 'báo (con báo)']);
+    });
+  });
 }
 
 String _toJson(List<Map<String, dynamic>> entries) {

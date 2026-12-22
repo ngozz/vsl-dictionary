@@ -19,6 +19,7 @@ Future<void> main() async {
   // saved English UI never flashes Vietnamese on launch. Never throws: a
   // failed read starts the app with the defaults.
   await App.settings.load();
+  App.downloads.refreshManifest = App.updates.check;
   runApp(const VslDictionaryApp());
 }
 

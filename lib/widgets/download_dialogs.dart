@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../main.dart';
 import '../services/download_service.dart';
+import '../services/format_bytes.dart';
 
 /// Shared confirmations for the download & update UX:
 /// large-batch warning → Wi-Fi check → explicit mobile-data confirmation.
@@ -25,7 +26,7 @@ abstract final class DownloadDialogs {
       BuildContext context, DownloadService dl) async {
     final l = context.l10n;
     final body =
-        l.deleteBody(dl.downloadedCount, _fmtBytes(dl.downloadedBytes));
+        l.deleteBody(dl.downloadedCount, formatBytes(dl.downloadedBytes));
     final running = dl.busyBatchCount + dl.pendingBatchCount > 0;
     return await showDialog<bool>(
           context: context,
@@ -81,7 +82,7 @@ abstract final class DownloadDialogs {
           context: context,
           builder: (context) => AlertDialog(
             title: Text(l.batchTitle),
-            content: Text(l.batchBody(fileCount, _fmtBytes(bytes))),
+            content: Text(l.batchBody(fileCount, formatBytes(bytes))),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
@@ -105,7 +106,7 @@ abstract final class DownloadDialogs {
           context: context,
           builder: (context) => AlertDialog(
             title: Text(l.noWifiTitle),
-            content: Text(l.noWifiBody(_fmtBytes(bytes))),
+            content: Text(l.noWifiBody(formatBytes(bytes))),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
@@ -121,53 +122,45 @@ abstract final class DownloadDialogs {
         false;
   }
 
-  /// The dismissible startup prompt: changed-file counts, [Cập nhật] applies.
+  /// The dismissible startup prompt: changed-file counts, [Cập nhật] applies
+  /// (after the mobile-data check).
   static Future<void> showUpdatePrompt(
       BuildContext context, int changedCount, int bytes) async {
     final l = context.l10n;
-    // Resolve the messenger before the dialog closes: looking it up from the
-    // dialog's own (then deactivated) context is unsafe.
     final messenger = ScaffoldMessenger.of(context);
-    await showDialog<void>(
+    final update = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         icon: const Icon(Icons.new_releases_outlined),
         title: Text(l.updateTitle),
         content: Text(
-            l.updateBody(changedCount, _fmtBytes(bytes)),
+            l.updateBody(changedCount, formatBytes(bytes)),
             style: Theme.of(context).textTheme.bodyMedium),
         actions: [
           TextButton(
-            onPressed: () {
-              App.updates.dismissedThisSession = true;
-              Navigator.pop(context);
-            },
+            onPressed: () => Navigator.pop(context, false),
             child: Text(l.later),
           ),
           FilledButton(
-            onPressed: () {
-              // replace: the stale copies are downloaded, so they must not
-              // be skipped as "done" — drop and fetch them again.
-              final n = App.downloads.enqueueAll(
-                  App.updates.changedEntriesFor(App.downloads),
-                  replace: true,
-                  continued: true);
-              App.updates.dismissedThisSession = true;
-              Navigator.pop(context);
-              messenger.showSnackBar(
-                  SnackBar(content: Text(l.updateStarted(n))));
-            },
+            onPressed: () => Navigator.pop(context, true),
             child: Text(l.update),
           ),
         ],
       ),
     );
-  }
-
-  static String _fmtBytes(int b) {
-    if (b <= 0) return '0 B';
-    final mb = b / 1048576;
-    if (mb >= 1024) return '${(mb / 1024).toStringAsFixed(1)} GB';
-    return '${mb.round()} MB';
+    if (update == null) return; // tapped outside: may be asked again
+    App.updates.dismissedThisSession = true;
+    if (!update || !context.mounted) return;
+    if (!await ensureNetworkOk(context, App.downloads, bytes)) {
+      messenger.showSnackBar(SnackBar(content: Text(l.nothingDownloaded)));
+      return;
+    }
+    // replace: the stale copies count as downloaded, so they must not be
+    // skipped. Each stays playable until its new version is verified.
+    final n = App.downloads.enqueueAll(
+        App.updates.changedEntriesFor(App.downloads),
+        replace: true,
+        continued: true);
+    messenger.showSnackBar(SnackBar(content: Text(l.updateStarted(n))));
   }
 }

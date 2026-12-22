@@ -25,7 +25,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsTooltip => 'Settings';
 
   @override
-  String get searchHint => 'Search English or Vietnamese…';
+  String get searchHint => 'Search for a word…';
 
   @override
   String searchNoResults(String query) {
@@ -41,8 +41,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get cdnUnavailable =>
-      'Downloads are unavailable right now. On iOS, videos can\'t be played.';
+  String get cdnUnavailable => 'Downloads are unavailable right now.';
 
   @override
   String get searchFavoritesHint => 'Search favorites…';
@@ -141,7 +140,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get allDownloaded => 'Everything is already downloaded.';
 
   @override
-  String get downloadOnWifi => 'Will download on Wi-Fi (reopen this screen).';
+  String get nothingDownloaded => 'Download not started.';
 
   @override
   String downloadStarted(int count) {
@@ -290,6 +289,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get slowMotion => 'Slow motion';
 
   @override
+  String get videoError =>
+      'Could not load the video. Check your connection and try again.';
+
+  @override
+  String get videoMissing => 'No video for this word';
+
+  @override
   String get variantMain => 'Main';
 
   @override
@@ -328,7 +334,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get introWelcomeBody =>
-      'The Vietnamese Sign Language dictionary — look up over 4,300 signs, grouped by region (North / Central / South).';
+      'The Vietnamese Sign Language dictionary — look up over 4300 signs, grouped by region (North / Central / South).';
 
   @override
   String get introOfflineTitle => 'Fully offline';
@@ -336,6 +342,17 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get introOfflineBody =>
       'Open Settings → “Download the whole dictionary” (~513 MB) to save every video. Then turn off “Check for updates on launch” — the app needs no network after that.';
+
+  @override
+  String get introOfflineBodyFull =>
+      'Every video is already in the app — no download and no network needed.';
+
+  @override
+  String get introWebTitle => 'Videos play online';
+
+  @override
+  String get introWebBody =>
+      'The web version streams its videos, so it needs a network connection. To use the dictionary offline, install the Android or iOS app.';
 
   @override
   String get introSourceTitle => 'Data source';

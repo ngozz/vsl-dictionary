@@ -45,7 +45,6 @@ class SettingsService extends ChangeNotifier {
   Future<void>? _loading; // load() is idempotent: one shared read
 
   Region get defaultRegion => _defaultRegion;
-  Set<String> get favorites => _favorites;
   ThemeChoice get theme => _theme;
   AppLanguage get language => _language;
 
